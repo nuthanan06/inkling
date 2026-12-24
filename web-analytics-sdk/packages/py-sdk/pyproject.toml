@@ -1,0 +1,39 @@
+[project]
+name = "web-analytics-sdk"
+version = "0.3.0"
+description = "Server SDK: send outcomes only your backend knows to your own analytics collector."
+readme = "README.md"
+requires-python = ">=3.11"
+# Kept to one tiny dependency on purpose, like other server analytics SDKs: an analytics
+# client must never force a version of a big library (e.g. Pydantic) on the app.
+dependencies = ["typing_extensions>=4.13"]
+classifiers = ["Private :: Do Not Upload"]
+
+[project.optional-dependencies]
+# web_analytics.sqlalchemy: slow and failed query events. Importing web_analytics never needs it.
+sqlalchemy = ["sqlalchemy>=2.0"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "jsonschema>=4.23",
+    "types-jsonschema>=4.23",
+    "sqlalchemy[asyncio]>=2.0",
+    "aiosqlite>=0.20",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/web_analytics"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
