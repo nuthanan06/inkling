@@ -1,0 +1,66 @@
+name: Release
+
+# After CI passes on main, for each SDK whose version has no tag yet, tag that commit and publish
+# a GitHub release with notes generated from the PRs merged since that SDK's last release:
+#   - the browser SDK, web-analytics-sdk/packages/js-sdk/package.json, as v<version>
+#   - the Python SDK, web-analytics-sdk/packages/py-sdk/pyproject.toml, as py-v<version> (0.0.0 means unreleased)
+# Any other push to main does nothing here.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Read the versions
+        id: version
+        run: |
+          echo "js=v$(jq -r .version web-analytics-sdk/packages/js-sdk/package.json)" >> "$GITHUB_OUTPUT"
+          py=$(python3 -c 'import tomllib; print(tomllib.load(open("web-analytics-sdk/packages/py-sdk/pyproject.toml", "rb"))["project"]["version"])')
+          echo "py=py-v$py" >> "$GITHUB_OUTPUT"
+
+      - name: Tag and release each new version, unless that's already done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JS_TAG: ${{ steps.version.outputs.js }}
+          PY_TAG: ${{ steps.version.outputs.py }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          release() {
+            tag=$1
+            previous=$2
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+              echo "$tag already exists, so there's nothing to release."
+              return
+            fi
+            # Notes start from this SDK's own last release, not the other SDK's.
+            gh release create "$tag" --target "$SHA" --title "$tag" --generate-notes \
+              ${previous:+--notes-start-tag "$previous"}
+          }
+          latest() {
+            git ls-remote --tags --refs origin "refs/tags/$1*" | sed 's|.*refs/tags/||' |
+              grep -E "^$1[0-9]+\.[0-9]+\.[0-9]+$" | sort -V | tail -n 1
+          }
+
+          release "$JS_TAG" "$(latest v)"
+          if [ "$PY_TAG" = "py-v0.0.0" ]; then
+            echo "The Python SDK is at 0.0.0, so it isn't released."
+          else
+            release "$PY_TAG" "$(latest py-v)"
+          fi

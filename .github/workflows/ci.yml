@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  js:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-analytics-sdk
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web-analytics-sdk/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+
+      - run: npm ci
+
+      - name: Generated files match schema/
+        run: |
+          npm run generate
+          git status --porcelain
+          test -z "$(git status --porcelain)" || { echo "Run npm run generate and commit the result."; exit 1; }
+
+      - run: npm run lint
+      - run: npm run test:schema
+      - run: npm run typecheck
+      - run: npm test
+
+  stub-collector:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-analytics-sdk/stub-collector
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked ruff check .
+      - run: uv run --locked mypy
+      - run: uv run --locked pytest
+
+  py-sdk:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    defaults:
+      run:
+        working-directory: web-analytics-sdk/packages/py-sdk
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked ruff check .
+      - run: uv run --locked mypy
+      - run: uv run --locked pytest
+
+  examples:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-analytics-sdk
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web-analytics-sdk/package-lock.json
+            web-analytics-sdk/examples/web/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+
+      # The SDK's own dependencies, which the example's linked copy resolves from the repo root.
+      - run: npm ci
+      - run: npm ci
+        working-directory: web-analytics-sdk/examples/web
+
+      - name: Check the example API
+        working-directory: web-analytics-sdk/examples/api
+        run: |
+          uv run --locked ruff format --check .
+          uv run --locked ruff check .
+          uv run --locked mypy
+      - name: Type-check the example app
+        working-directory: web-analytics-sdk/examples/web
+        run: npx tsc --noEmit
+
+      - run: npx playwright install --with-deps chromium
+        working-directory: web-analytics-sdk/examples/web
+      - name: Click through the example app and check both SDKs' events
+        working-directory: web-analytics-sdk/examples/web
+        run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: web-analytics-sdk/examples/web/playwright-report/
+          retention-days: 7
