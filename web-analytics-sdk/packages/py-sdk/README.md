@@ -5,7 +5,7 @@ Server SDK for outcomes only the backend knows, like an email failing in a worke
 ## Install
 
 ```sh
-uv add "web-analytics-sdk @ git+https://github.com/nuthanan06/web-analytics-sdk@py-v0.3.0#subdirectory=packages/py-sdk"
+uv add "web-analytics-sdk @ git+https://github.com/nuthanan06/inkling@py-v0.3.0#subdirectory=web-analytics-sdk/packages/py-sdk"
 ```
 
 Python 3.11 and up. Its one dependency is `typing_extensions`.
@@ -111,7 +111,7 @@ On macOS, a forked child that looks up the system proxy settings crashes (a know
 An optional add-on sends an event for each query that's slow or fails. It needs SQLAlchemy 2.x, from the `sqlalchemy` extra; `import web_analytics` never imports SQLAlchemy, so apps without it don't need it.
 
 ```sh
-uv add "web-analytics-sdk[sqlalchemy] @ git+https://github.com/nuthanan06/web-analytics-sdk@py-v0.3.0#subdirectory=packages/py-sdk"
+uv add "web-analytics-sdk[sqlalchemy] @ git+https://github.com/nuthanan06/inkling@py-v0.3.0#subdirectory=web-analytics-sdk/packages/py-sdk"
 ```
 
 `instrument_engine(engine, analytics, slow_ms=200)` takes an `Engine` or an `AsyncEngine` and returns a function that stops it. With FastAPI:

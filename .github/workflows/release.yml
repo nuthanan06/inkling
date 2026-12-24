@@ -2,8 +2,8 @@ name: Release
 
 # After CI passes on main, for each SDK whose version has no tag yet, tag that commit and publish
 # a GitHub release with notes generated from the PRs merged since that SDK's last release:
-#   - the browser SDK, packages/js-sdk/package.json, as v<version>
-#   - the Python SDK, packages/py-sdk/pyproject.toml, as py-v<version> (0.0.0 means unreleased)
+#   - the browser SDK, web-analytics-sdk/packages/js-sdk/package.json, as v<version>
+#   - the Python SDK, web-analytics-sdk/packages/py-sdk/pyproject.toml, as py-v<version> (0.0.0 means unreleased)
 # Any other push to main does nothing here.
 
 on:
@@ -31,8 +31,8 @@ jobs:
       - name: Read the versions
         id: version
         run: |
-          echo "js=v$(jq -r .version packages/js-sdk/package.json)" >> "$GITHUB_OUTPUT"
-          py=$(python3 -c 'import tomllib; print(tomllib.load(open("packages/py-sdk/pyproject.toml", "rb"))["project"]["version"])')
+          echo "js=v$(jq -r .version web-analytics-sdk/packages/js-sdk/package.json)" >> "$GITHUB_OUTPUT"
+          py=$(python3 -c 'import tomllib; print(tomllib.load(open("web-analytics-sdk/packages/py-sdk/pyproject.toml", "rb"))["project"]["version"])')
           echo "py=py-v$py" >> "$GITHUB_OUTPUT"
 
       - name: Tag and release each new version, unless that's already done
