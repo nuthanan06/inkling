@@ -5,11 +5,11 @@ The collector contract from [`../schema/`](../schema/README.md) as Python code, 
 ```python
 from collector_contract import Accepted, BadBatch, judge, read_batch
 
-batch = read_batch(body)          # body: at most MAX_BATCH_BYTES, which the caller enforces
+batch = read_batch(body)  # body: at most MAX_BATCH_BYTES, which the caller enforces
 if isinstance(batch, BadBatch):
-    ...                           # batch.status is 400 or 413; send {"error", "detail"}
+    ...  # batch.status is 400 or 413; send {"error", "detail"}
 for raw in batch.events:
-    verdict = judge(raw, known_events=None)   # Accepted (v1 fields only) or Rejected
+    verdict = judge(raw, known_events=None)  # Accepted (v1 fields only) or Rejected
 ```
 
 Both are pure functions: no I/O, no state. Storing events, checking write keys and duplicates are the collector's job.
