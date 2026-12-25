@@ -142,6 +142,24 @@ wheels = [
 ]
 
 [[package]]
+name = "collector-contract"
+version = "0.0.0"
+source = { editable = "../collector-contract" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.9" }]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "mypy", specifier = ">=1.13" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "ruff", specifier = ">=0.8" },
+]
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -951,6 +969,7 @@ name = "stub-collector"
 version = "0.0.0"
 source = { editable = "." }
 dependencies = [
+    { name = "collector-contract" },
     { name = "fastapi" },
     { name = "uvicorn" },
 ]
@@ -967,6 +986,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "collector-contract", editable = "../collector-contract" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]

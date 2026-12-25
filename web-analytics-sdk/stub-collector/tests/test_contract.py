@@ -261,3 +261,30 @@ def test_property_rejections_name_the_key(post_batch: Callable[..., Any]) -> Non
     assert nested["rejected"][0]["detail"].startswith("properties.filters: values must be")
     assert bad_key["rejected"][0]["detail"].startswith("properties.RowCount: keys must be snake_case")
     assert long["rejected"][0]["reason"] == "bad_property"
+
+
+@pytest.mark.parametrize(
+    ("value", "problem"),
+    [
+        ('"a\\u0000b"', "NUL character"),
+        ('"cut \\ud83d"', "lone surrogate"),
+        ("1e400", "number is too large"),
+    ],
+)
+def test_values_postgres_cant_store_are_rejected_alone(
+    post_batch: Callable[..., Any], client: TestClient, value: str, problem: str
+) -> None:
+    """Valid JSON, but Postgres can't store it. Only that event is lost, never the batch."""
+    bad, good = make_event(properties={"format": "PLACEHOLDER"}), make_event()
+    body = json.dumps(make_batch([bad, good])).replace('"PLACEHOLDER"', value)
+
+    response = post_batch(body)
+
+    assert response.status_code == 200
+    BATCH_RESPONSE.validate(response.json())
+    assert response.json()["accepted"] == 1
+    [rejected] = response.json()["rejected"]
+    assert (rejected["event_id"], rejected["reason"]) == (bad["event_id"], "bad_property")
+    assert rejected["detail"].startswith("properties.format:")
+    assert problem in rejected["detail"]
+    assert [e["event_id"] for e in client.get("/debug/events").json()["events"]] == [good["event_id"]]

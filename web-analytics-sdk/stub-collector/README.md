@@ -21,13 +21,14 @@ The checks run in this order:
 | More than 100 events | 413 |
 | Otherwise | 200, with `accepted`, `duplicates` and `rejected` |
 
-On a 200, each event is judged on its own:
+On a 200, each event is judged on its own, by the same code the production collector uses ([`../collector-contract/`](../collector-contract/)):
 
 | Reason | When |
 | --- | --- |
 | `bad_envelope` | It isn't a JSON object, is over 32 KB, or any envelope field is missing, has the wrong type, or breaks its pattern. Validation is strict, so `"123"` and `123` are different. |
 | `bad_timestamp` | `timestamp` isn't an ISO 8601 string with a time zone. Clock skew is never a rejection: a real collector corrects it with `sent_at`. |
 | `bad_property` | A property is nested or an array, a key isn't snake_case, a string is over 1,024 characters, or there are over 64 properties |
+| `bad_envelope` or `bad_property` | A string anywhere in the event holds `\u0000` or a lone surrogate, or a number is too big for a float (`1e400`): valid JSON that Postgres can't store. It's `bad_property` inside `properties`. |
 | `personal_data` | A string property, `user_id`, `target_id` or `page` contains an email address (`page` is URL-decoded first, so `%40` counts as `@`). This is a safety net; the tracking plan is the main protection. |
 | `unknown_event` | `STUB_KNOWN_EVENTS` is set and the name isn't in it |
 

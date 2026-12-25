@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +18,10 @@ MAX_EVENT_BYTES = 32 * 1024
 # When one event breaks several rules, report the most basic problem first.
 _REASON_BY_FIELD = {"timestamp": "bad_timestamp", "properties": "bad_property"}
 _REASON_PRIORITY = ("bad_envelope", "bad_timestamp", "bad_property")
+
+# Characters Postgres text and jsonb can't hold: NUL, and lone surrogates (half of a UTF-16 pair,
+# left when a string is cut in the middle of an emoji). Valid JSON can carry both as \u escapes.
+_UNSTORABLE_CHAR = re.compile("[\x00\ud800-\udfff]")
 
 # Optional fields the schema lets senders leave out but not send as null. The generated models
 # can't tell the two apart (an optional field becomes `X | None = None`), so judge checks them.
@@ -54,23 +60,36 @@ def judge(
     if not isinstance(raw, dict):
         return Rejected(None, "bad_envelope", "event is not a JSON object")
 
+    unstorable = _first_unstorable(raw, ())
+    # Validated with unstorable values swapped for harmless ones, so the event's other problems
+    # are still found and the most basic one is reported.
+    encoded = json.dumps(
+        _storable_copy(raw) if unstorable else raw, separators=(",", ":"), ensure_ascii=False
+    ).encode()
     # UTF-8 bytes of compact JSON, as the SDKs measure. json.dumps escapes non-ASCII by default,
     # which would count "é" as 6 bytes instead of 2.
-    encoded = json.dumps(raw, separators=(",", ":"), ensure_ascii=False).encode()
     if len(encoded) > MAX_EVENT_BYTES:
         return Rejected(
             event_id, "bad_envelope", f"event is {len(encoded)} bytes; the limit is {MAX_EVENT_BYTES}"
         )
 
+    # The first problem found for each reason. An unstorable value goes first: Pydantic only saw
+    # its replacement, so its message about the same field would be confusing.
+    by_reason: dict[str, str] = dict([unstorable]) if unstorable else {}
     try:
         # Strict JSON mode: no coercion, so a unix-number timestamp or a numeric user_id is an error.
         parsed = AnalyticsEvent.model_validate_json(encoded, strict=True)
     except ValidationError as error:
-        return _rejection_from(error, event_id)
-
+        parsed = None
+        for reason, detail in _reasons_from(error).items():
+            by_reason.setdefault(reason, detail)
     null_field = _null_optional_field(raw)
     if null_field:
-        return Rejected(event_id, "bad_envelope", f"{null_field}: must be omitted, not null")
+        by_reason.setdefault("bad_envelope", f"{null_field}: must be omitted, not null")
+    if by_reason:
+        reason = next(r for r in _REASON_PRIORITY if r in by_reason)
+        return Rejected(event_id, reason, by_reason[reason])
+    assert parsed is not None
 
     found = find_personal_data(raw)
     if found:
@@ -80,6 +99,60 @@ def judge(
         return Rejected(event_id, "unknown_event", f"{parsed.name} is not in the tracking plan")
 
     return Accepted(str(parsed.event_id), _known_fields_only(raw))
+
+
+def _first_unstorable(value: Any, path: tuple[str, ...]) -> tuple[str, str] | None:
+    """Find the first value that is valid JSON but can't be stored, anywhere in the event:
+    an unstorable character, or a number too big for a float (1e400 parses as infinity).
+
+    Returns (reason, detail): bad_property inside properties, bad_envelope anywhere else.
+    """
+    problem = None
+    if isinstance(value, str):
+        problem = _string_problem(value)
+    elif isinstance(value, float) and not math.isfinite(value):
+        problem = "number is too large"
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            key_problem = _string_problem(key)
+            if key_problem:
+                return _located(path, f"a key {key_problem}")
+            found = _first_unstorable(child, (*path, key))
+            if found:
+                return found
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            found = _first_unstorable(child, (*path, str(index)))
+            if found:
+                return found
+    return _located(path, problem) if problem else None
+
+
+def _string_problem(text: str) -> str | None:
+    found = _UNSTORABLE_CHAR.search(text)
+    if not found:
+        return None
+    if found.group() == "\x00":
+        return "contains the NUL character (\\u0000)"
+    return "contains a lone surrogate (half of an emoji or other character)"
+
+
+def _located(path: tuple[str, ...], problem: str) -> tuple[str, str]:
+    reason = "bad_property" if path[:1] == ("properties",) else "bad_envelope"
+    return reason, f"{'.'.join(path) or 'event'}: {problem}"
+
+
+def _storable_copy(value: Any) -> Any:
+    """The event with each unstorable value replaced by one of the same type and length."""
+    if isinstance(value, str):
+        return _UNSTORABLE_CHAR.sub("\ufffd", value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return 0.0
+    if isinstance(value, dict):
+        return {_storable_copy(key): _storable_copy(child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [_storable_copy(child) for child in value]
+    return value
 
 
 def _null_optional_field(raw: dict[str, Any]) -> str | None:
@@ -108,7 +181,8 @@ def _known_fields_only(raw: dict[str, Any]) -> dict[str, Any]:
     return event
 
 
-def _rejection_from(error: ValidationError, event_id: str | None) -> Rejected:
+def _reasons_from(error: ValidationError) -> dict[str, str]:
+    """The first problem Pydantic found for each reason."""
     by_reason: dict[str, str] = {}
     for item in error.errors(include_url=False):
         loc = item["loc"]
@@ -124,5 +198,4 @@ def _rejection_from(error: ValidationError, event_id: str | None) -> Rejected:
             continue
         where = ".".join(str(part) for part in loc) or "event"
         by_reason.setdefault(reason, f"{where}: {item['msg']}")
-    reason = next(r for r in _REASON_PRIORITY if r in by_reason)
-    return Rejected(event_id, reason, by_reason[reason])
+    return by_reason
