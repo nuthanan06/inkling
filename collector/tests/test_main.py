@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -13,6 +15,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
+from .conftest import make_batch, make_event
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,6 +54,7 @@ def running() -> Iterator[tuple[subprocess.Popen[str], str]]:
                 process.kill()
                 pytest.fail(f"the collector didn't start: {process.communicate()[1]}")
             time.sleep(0.1)
+    process.port = port  # type: ignore[attr-defined]
     yield process, url
     if process.poll() is None:
         process.kill()
@@ -79,3 +84,83 @@ def test_sigterm_stops_it_cleanly(running: tuple[subprocess.Popen[str], str]) ->
     assert process.returncode == -signal.SIGTERM
     assert "collector stopped" in stderr
     assert "wk_secret" not in stderr
+
+
+def raw_request(port: int, head: str) -> socket.socket:
+    sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+    sock.sendall(head.encode())
+    return sock
+
+
+def read_response(sock: socket.socket) -> str:
+    data = b""
+    while chunk := sock.recv(65536):
+        data += chunk
+    return data.decode()
+
+
+def batch_head(port: int, extra: str) -> str:
+    return (
+        f"POST /v1/batch HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Write-Key: wk_secret\r\n"
+        f"Content-Type: application/json\r\nConnection: close\r\n{extra}\r\n"
+    )
+
+
+def test_a_declared_length_far_over_the_limit_is_refused_unread(
+    running: tuple[subprocess.Popen[str], str],
+) -> None:
+    process, _ = running
+    port: int = process.port  # type: ignore[attr-defined]
+    sock = raw_request(port, batch_head(port, "Content-Length: 50000000\r\n"))
+    assert read_response(sock).startswith("HTTP/1.1 413")
+
+
+def chunked(size: int) -> bytes:
+    return f"{size:x}\r\n".encode() + b" " * size + b"\r\n"
+
+
+def test_a_body_somewhat_over_the_limit_gets_its_413(running: tuple[subprocess.Popen[str], str]) -> None:
+    """Sent in full, with no Content-Length, so the collector only learns the size by reading."""
+    process, _ = running
+    port: int = process.port  # type: ignore[attr-defined]
+    sock = raw_request(port, batch_head(port, "Transfer-Encoding: chunked\r\n"))
+    sock.sendall(chunked(0x10000) * 20 + b"0\r\n\r\n")  # 1.3 MB
+    assert read_response(sock).startswith("HTTP/1.1 413")
+
+
+def test_a_huge_body_is_abandoned(running: tuple[subprocess.Popen[str], str]) -> None:
+    """It stops reading a few MB in instead of taking all 50 MB."""
+    process, _ = running
+    port: int = process.port  # type: ignore[attr-defined]
+    sock = raw_request(port, batch_head(port, "Transfer-Encoding: chunked\r\n"))
+    sent = 0
+    try:
+        while sent < 50_000_000 and not select.select([sock], [], [], 0)[0]:
+            sock.sendall(chunked(0x10000))
+            sent += 0x10000
+        response = read_response(sock)
+    except (BrokenPipeError, ConnectionResetError):
+        response = ""  # it may reset the connection instead: it stopped reading either way
+    assert response == "" or response.startswith("HTTP/1.1 413")
+    # The limit is 2 MB; the rest is what the two sockets' buffers can hold.
+    assert sent < 16_000_000, f"sent {sent} bytes before the collector stopped reading"
+
+
+def test_sigterm_lets_an_in_flight_request_finish(running: tuple[subprocess.Popen[str], str]) -> None:
+    process, _ = running
+    port: int = process.port  # type: ignore[attr-defined]
+    body = json.dumps(make_batch([make_event(), make_event()])).encode()
+    sock = raw_request(port, batch_head(port, f"Content-Length: {len(body)}\r\n"))
+    sock.sendall(body[:100])  # the request has started, but its body is still arriving
+    time.sleep(0.3)
+
+    process.send_signal(signal.SIGTERM)
+    time.sleep(0.5)
+    assert process.poll() is None, "it exited with a request still in flight"
+    sock.sendall(body[100:])
+
+    response = read_response(sock)
+    assert response.startswith("HTTP/1.1 200")
+    assert json.loads(response.split("\r\n\r\n", 1)[1]) == {"accepted": 2, "duplicates": 0, "rejected": []}
+    _, stderr = process.communicate(timeout=10)
+    assert "collector stopped" in stderr

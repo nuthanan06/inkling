@@ -7,10 +7,11 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .batch import WriteKeys, receive_batch
 from .config import Config
 from .store import Store
 
@@ -41,6 +42,13 @@ def create_app(config: Config, store: Store) -> FastAPI:
         allow_headers=["Content-Type", "X-Write-Key"],
         expose_headers=["Retry-After"],
     )
+
+    keys = WriteKeys(config.write_keys)
+
+    @app.post("/v1/batch")
+    async def batch(request: Request) -> JSONResponse:
+        """Receive a batch from an SDK. See web-analytics-sdk/schema/README.md."""
+        return await receive_batch(request, keys=keys, store=store, known_events=config.known_events)
 
     @app.get("/healthz")
     async def health() -> dict[str, bool]:
