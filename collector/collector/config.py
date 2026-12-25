@@ -67,7 +67,7 @@ def _split(value: str) -> list[str]:
 def _write_keys(value: str, problems: list[str]) -> dict[str, str]:
     """WRITE_KEYS="wk_abc=ssicsim,wk_xyz=demo". Problems name the entry by position, not by
     its text, so a key never ends up in a log."""
-    if not value.strip():
+    if not _split(value):  # unset, blank, or only commas: no key would ever be accepted
         problems.append('WRITE_KEYS: not set. Set it to key=app pairs, e.g. "wk_abc=ssicsim,wk_xyz=demo"')
         return {}
     keys: dict[str, str] = {}
@@ -78,9 +78,8 @@ def _write_keys(value: str, problems: list[str]) -> dict[str, str]:
         elif re.search(r"\s", key):
             problems.append(f"WRITE_KEYS: entry {position}'s key contains a space")
         elif not _APP_NAME.fullmatch(app):
-            problems.append(
-                f"WRITE_KEYS: entry {position}'s app {app!r} must be lowercase letters, digits, - or _"
-            )
+            # No value in the message: a key and app swapped by mistake would print the key.
+            problems.append(f"WRITE_KEYS: entry {position}'s app must be lowercase letters, digits, - or _")
         elif key in keys:
             problems.append(f"WRITE_KEYS: entry {position} repeats an earlier key")
         else:
@@ -89,7 +88,8 @@ def _write_keys(value: str, problems: list[str]) -> dict[str, str]:
 
 
 def _origins(value: str, problems: list[str]) -> tuple[str, ...]:
-    origins = _split(value)
+    # Browsers send the Origin header in lowercase, so https://App.Example.com would never match.
+    origins = [origin.lower() for origin in _split(value)]
     if origins == ["*"]:
         return ("*",)
     if not origins:
@@ -98,7 +98,10 @@ def _origins(value: str, problems: list[str]) -> tuple[str, ...]:
         if origin == "*":
             problems.append('ALLOWED_ORIGINS: "*" must be the only entry')
             continue
-        parts = urlsplit(origin)
+        try:
+            parts = urlsplit(origin)
+        except ValueError:  # e.g. http://[bad, an unclosed IPv6 bracket
+            parts = urlsplit("")
         if (
             parts.scheme not in ("http", "https")
             or not parts.netloc

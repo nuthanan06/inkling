@@ -15,7 +15,7 @@ From the environment. On any problem it refuses to start, lists every problem an
 | Variable | Default | What it is |
 | --- | --- | --- |
 | `WRITE_KEYS` | required | `key=app` pairs, comma-separated: `wk_abc=ssicsim,wk_xyz=demo`. The key in `X-Write-Key` decides which app an event belongs to. App names are lowercase letters, digits, `-` and `_`. |
-| `ALLOWED_ORIGINS` | `*` | Origins browsers may send from, comma-separated: `https://app.example.com,http://localhost:3000`. Write keys ship in web pages, so they aren't secrets; listing origins only narrows which sites can post. |
+| `ALLOWED_ORIGINS` | `*` | Origins browsers may send from, comma-separated: `https://app.example.com,http://localhost:3000`. Write keys ship in web pages, so they aren't secrets; listing origins only narrows which sites can post. Origins are lowercased, as browsers send them. |
 | `KNOWN_EVENTS` | unset | The tracking plan's event names, comma-separated. Others are rejected as `unknown_event`. Unset accepts every valid name. |
 | `HOST`, `PORT` | `0.0.0.0`, `8080` | Where to listen |
 | `SHUTDOWN_TIMEOUT` | `25` | Seconds in-flight requests get to finish after SIGTERM |
