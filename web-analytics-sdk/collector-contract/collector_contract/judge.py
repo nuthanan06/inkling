@@ -54,8 +54,25 @@ def judge(
     *,
     known_events: frozenset[str] | None,
 ) -> Accepted | Rejected:
+    """Accept or reject one event. Never raises, so one odd event can't fail its batch."""
+    try:
+        return _judge(raw, known_events)
+    except RecursionError:
+        # Deep nesting that json.loads still parsed (about 1,000 levels) is too deep to check.
+        return Rejected(_echoable_id(raw), "bad_envelope", "event: nested too deeply")
+
+
+def _echoable_id(raw: Any) -> str | None:
+    """The event_id to send back in a rejection, or None if it can't go in a JSON response:
+    a lone surrogate (half an emoji) can't be encoded, so it would fail the whole response."""
     event_id = raw.get("event_id") if isinstance(raw, dict) else None
-    event_id = event_id if isinstance(event_id, str) else None
+    if not isinstance(event_id, str) or _UNSTORABLE_CHAR.search(event_id):
+        return None
+    return event_id
+
+
+def _judge(raw: Any, known_events: frozenset[str] | None) -> Accepted | Rejected:
+    event_id = _echoable_id(raw)
 
     if not isinstance(raw, dict):
         return Rejected(None, "bad_envelope", "event is not a JSON object")
