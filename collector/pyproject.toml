@@ -1,0 +1,36 @@
+[project]
+name = "inkling-collector"
+version = "0.0.0"
+description = "The inkling collector: receives batches from the analytics SDKs and stores their events."
+requires-python = ">=3.12"
+dependencies = [
+    "collector-contract",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
+
+[tool.uv.sources]
+collector-contract = { path = "../web-analytics-sdk/collector-contract", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+    "ruff>=0.8",
+    "mypy>=1.13",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["collector"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["collector", "tests"]
+plugins = ["pydantic.mypy"]
