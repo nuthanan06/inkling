@@ -195,3 +195,10 @@ def test_odd_events_never_fail_the_batch(
     [rejected] = response.json()["rejected"]
     assert (rejected["event_id"], rejected["reason"]) == (bad["event_id"] if echoed else None, "bad_envelope")
     assert [e["event_id"] for _, e in store.events] == [good["event_id"]]
+
+
+def test_an_event_id_in_capitals_is_the_same_event(post: Post, store: MemoryStore) -> None:
+    event = make_event()
+    assert post(make_batch([{**event, "event_id": event["event_id"].upper()}])).json()["accepted"] == 1
+    assert post(make_batch([event])).json() == {"accepted": 0, "duplicates": 1, "rejected": []}
+    assert [e["event_id"] for _, e in store.events] == [event["event_id"]]  # stored lowercase

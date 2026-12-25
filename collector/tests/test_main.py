@@ -164,3 +164,21 @@ def test_sigterm_lets_an_in_flight_request_finish(running: tuple[subprocess.Pope
     assert json.loads(response.split("\r\n\r\n", 1)[1]) == {"accepted": 2, "duplicates": 0, "rejected": []}
     _, stderr = process.communicate(timeout=10)
     assert "collector stopped" in stderr
+
+
+def test_a_dropped_connection_is_one_log_line(running: tuple[subprocess.Popen[str], str]) -> None:
+    """A closed tab mid-send is normal for browsers; it mustn't fill the logs with tracebacks."""
+    process, url = running
+    port: int = process.port  # type: ignore[attr-defined]
+    for _ in range(3):
+        sock = raw_request(port, batch_head(port, "Content-Length: 5000\r\n"))
+        sock.sendall(b'{"sent_at":')
+        time.sleep(0.2)
+        sock.close()
+    time.sleep(0.3)
+    assert urllib.request.urlopen(f"{url}/healthz", timeout=2).status == 200
+
+    process.send_signal(signal.SIGTERM)
+    _, stderr = process.communicate(timeout=10)
+    assert stderr.count("the sender disconnected before its batch arrived") == 3
+    assert "Traceback" not in stderr

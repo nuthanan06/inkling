@@ -18,6 +18,7 @@ from typing import Any
 from collector_contract import MAX_BATCH_BYTES, Accepted, BadBatch, judge, read_batch
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from starlette.requests import ClientDisconnect
 
 from .store import Event, Store
 
@@ -58,7 +59,12 @@ async def receive_batch(
     if app is None:
         return _error(401, "bad_write_key", "missing or unknown X-Write-Key")
 
-    body = await _read_limited(request)
+    try:
+        body = await _read_limited(request)
+    except ClientDisconnect:
+        # A closed tab or a dropped connection: normal for browsers, so one line, not a traceback.
+        log.info("app=%s the sender disconnected before its batch arrived", app)
+        return _error(400, "bad_batch", "the body never finished arriving")
     if body is None:
         return _error(413, "batch_too_large", f"body is over {MAX_BATCH_BYTES} bytes")
 
@@ -77,7 +83,12 @@ async def receive_batch(
         elif verdict.event_id in to_store:
             repeats += 1  # the same event twice in one batch: the second is a duplicate
         else:
-            to_store[verdict.event_id] = {**verdict.event, "received_at": received_at}
+            # The canonical lowercase form, so "ABC…" and "abc…" are one event across batches too.
+            to_store[verdict.event_id] = {
+                **verdict.event,
+                "event_id": verdict.event_id,
+                "received_at": received_at,
+            }
 
     try:
         new = await store.insert(app, list(to_store.values())) if to_store else set()
