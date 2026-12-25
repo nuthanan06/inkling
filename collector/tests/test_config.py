@@ -35,9 +35,10 @@ def test_defaults() -> None:
     assert (config.host, config.port, config.shutdown_timeout) == ("0.0.0.0", 8080, 25)
 
 
-def test_write_keys_are_required() -> None:
+@pytest.mark.parametrize("env", [{}, {"WRITE_KEYS": ""}, {"WRITE_KEYS": ","}, {"WRITE_KEYS": " , ,"}])
+def test_write_keys_are_required(env: dict[str, str]) -> None:
     with pytest.raises(ConfigError) as caught:
-        Config.from_env({})
+        Config.from_env(env)
     assert caught.value.problems == [
         'WRITE_KEYS: not set. Set it to key=app pairs, e.g. "wk_abc=ssicsim,wk_xyz=demo"'
     ]
@@ -50,8 +51,10 @@ def test_write_keys_are_required() -> None:
         ("wk_a=ssicsim,=demo", "WRITE_KEYS: entry 2 isn't key=app"),
         ("wk_a=ssicsim,wk_secret_2=", "WRITE_KEYS: entry 2 isn't key=app"),
         ("wk a=ssicsim", "WRITE_KEYS: entry 1's key contains a space"),
-        ("wk_a=b=c", "WRITE_KEYS: entry 1's app 'b=c' must be lowercase letters, digits, - or _"),
-        ("wk_a=SSICSIM", "WRITE_KEYS: entry 1's app 'SSICSIM' must be lowercase letters, digits, - or _"),
+        ("wk_a=b=c", "WRITE_KEYS: entry 1's app must be lowercase letters, digits, - or _"),
+        # key and app swapped: the key is in the app's place, and must not be printed
+        ("demo=wk_secret_LIVE_9f8a7", "WRITE_KEYS: entry 1's app must be lowercase letters, digits, - or _"),
+        ("wk_a=SSICSIM", "WRITE_KEYS: entry 1's app must be lowercase letters, digits, - or _"),
         ("wk_a=ssicsim,wk_a=demo", "WRITE_KEYS: entry 2 repeats an earlier key"),
     ],
 )
@@ -70,11 +73,17 @@ def test_bad_write_keys_are_named_by_position_never_by_key(value: str, problem: 
         ("https://a.com/app", "ALLOWED_ORIGINS: 'https://a.com/app' isn't an origin"),
         ("a.com", "ALLOWED_ORIGINS: 'a.com' isn't an origin"),
         ("ftp://a.com", "ALLOWED_ORIGINS: 'ftp://a.com' isn't an origin"),
+        ("http://[bad", "ALLOWED_ORIGINS: 'http://[bad' isn't an origin"),
     ],
 )
 def test_bad_origins(value: str, problem: str) -> None:
     [found] = problems(ALLOWED_ORIGINS=value)
     assert found.startswith(problem)
+
+
+def test_origins_are_lowercased_as_browsers_send_them() -> None:
+    config = Config.from_env({"WRITE_KEYS": "wk_a=demo", "ALLOWED_ORIGINS": "https://App.Example.com"})
+    assert config.allowed_origins == ("https://app.example.com",)
 
 
 def test_bad_known_events_and_numbers() -> None:

@@ -288,3 +288,26 @@ def test_values_postgres_cant_store_are_rejected_alone(
     assert rejected["detail"].startswith("properties.format:")
     assert problem in rejected["detail"]
     assert [e["event_id"] for e in client.get("/debug/events").json()["events"]] == [good["event_id"]]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "echoed"),
+    [
+        ("event_id", '"\\ud83d"', False),  # half an emoji: can't be sent back in the response
+        ("page", "[" * 1200 + "]" * 1200, True),  # parses, but too deep to check
+    ],
+)
+def test_odd_events_never_fail_the_batch(
+    post_batch: Callable[..., Any], client: TestClient, field: str, value: str, echoed: bool
+) -> None:
+    bad, good = make_event(**{field: "PLACEHOLDER"}), make_event()
+    body = json.dumps(make_batch([bad, good])).replace('"PLACEHOLDER"', value)
+
+    response = post_batch(body)
+
+    assert response.status_code == 200
+    BATCH_RESPONSE.validate(response.json())
+    [rejected] = response.json()["rejected"]
+    assert rejected["event_id"] == (bad["event_id"] if echoed else None)
+    assert rejected["reason"] == "bad_envelope"
+    assert [e["event_id"] for e in client.get("/debug/events").json()["events"]] == [good["event_id"]]

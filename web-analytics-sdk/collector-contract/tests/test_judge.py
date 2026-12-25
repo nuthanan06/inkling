@@ -93,7 +93,8 @@ def test_a_paired_surrogate_is_a_normal_character() -> None:
 
 def test_a_number_too_big_for_a_float_is_rejected() -> None:
     # json.loads reads 1e400 as infinity.
-    event = json.loads(json.dumps(make_event()).replace("42", "1e400"))
+    # Only the row_count value: the event's random IDs can contain "42" too.
+    event = json.loads(json.dumps(make_event()).replace('"row_count": 42', '"row_count": 1e400'))
     assert rejection(event) == ("bad_property", "properties.row_count: number is too large")
 
 
@@ -127,3 +128,21 @@ def test_size_is_measured_in_utf8_bytes_of_compact_json() -> None:
     assert isinstance(judge(make_event(padding=padding), known_events=None), Accepted)
     reason, detail = rejection(make_event(padding=padding + "a"))
     assert (reason, detail) == ("bad_envelope", f"event is {MAX_EVENT_BYTES + 1} bytes; the limit is 32768")
+
+
+def test_an_event_id_that_cant_be_sent_back_is_left_out_of_the_rejection() -> None:
+    # Half an emoji can't be encoded in the JSON response, so echoing it would fail the batch.
+    verdict = judge(make_event(event_id="\ud83d"), known_events=None)
+    assert isinstance(verdict, Rejected)
+    assert (verdict.event_id, verdict.reason) == (None, "bad_envelope")
+    assert judge(make_event(event_id="a\x00b"), known_events=None).event_id is None
+
+
+def test_deep_nesting_is_rejected_not_raised() -> None:
+    nested: Any = []
+    for _ in range(5000):
+        nested = [nested]
+    event = make_event()
+    event["context"]["x"] = nested
+    verdict = judge(event, known_events=None)
+    assert verdict == Rejected(event["event_id"], "bad_envelope", "event: nested too deeply")
