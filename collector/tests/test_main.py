@@ -25,7 +25,7 @@ def start(**env: str) -> subprocess.Popen[str]:
     return subprocess.Popen(
         [sys.executable, "-m", "collector"],
         cwd=ROOT,
-        env={"PATH": os.environ["PATH"], **env},
+        env={"PATH": os.environ["PATH"], "STORE": "memory", **env},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

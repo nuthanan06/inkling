@@ -50,6 +50,7 @@ def test_only_v1_fields_are_stored_and_received_at_is_the_collectors(post: Post,
     [(_, stored)] = store.events
     assert "extra" not in stored
     assert stored["received_at"] != "1999-01-01T00:00:00Z"
+    assert stored["sent_at"] == "2026-12-22T14:02:15+00:00"  # the batch's, for skew correction
 
 
 def test_duplicates_within_a_batch_across_batches_and_per_app(post: Post, store: MemoryStore) -> None:
