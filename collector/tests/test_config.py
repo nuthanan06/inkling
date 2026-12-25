@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import pytest
+
+from collector import Config, ConfigError
+
+
+def problems(**env: str) -> list[str]:
+    with pytest.raises(ConfigError) as caught:
+        Config.from_env({"WRITE_KEYS": "wk_abc=ssicsim", **env})
+    return caught.value.problems
+
+
+def test_a_full_configuration() -> None:
+    config = Config.from_env(
+        {
+            "WRITE_KEYS": " wk_abc=ssicsim, wk_xyz = demo ,",
+            "ALLOWED_ORIGINS": "https://app.example.com,http://localhost:3000",
+            "KNOWN_EVENTS": "csv_exported,delegate_updated",
+            "HOST": "127.0.0.1",
+            "PORT": "9000",
+            "SHUTDOWN_TIMEOUT": "3",
+        }
+    )
+    assert config.write_keys == {"wk_abc": "ssicsim", "wk_xyz": "demo"}
+    assert config.allowed_origins == ("https://app.example.com", "http://localhost:3000")
+    assert config.known_events == frozenset({"csv_exported", "delegate_updated"})
+    assert (config.host, config.port, config.shutdown_timeout) == ("127.0.0.1", 9000, 3)
+
+
+def test_defaults() -> None:
+    config = Config.from_env({"WRITE_KEYS": "wk_abc=ssicsim"})
+    assert config.allowed_origins == ("*",)
+    assert config.known_events is None
+    assert (config.host, config.port, config.shutdown_timeout) == ("0.0.0.0", 8080, 25)
+
+
+def test_write_keys_are_required() -> None:
+    with pytest.raises(ConfigError) as caught:
+        Config.from_env({})
+    assert caught.value.problems == [
+        'WRITE_KEYS: not set. Set it to key=app pairs, e.g. "wk_abc=ssicsim,wk_xyz=demo"'
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "problem"),
+    [
+        ("wk_secret_1", "WRITE_KEYS: entry 1 isn't key=app"),
+        ("wk_a=ssicsim,=demo", "WRITE_KEYS: entry 2 isn't key=app"),
+        ("wk_a=ssicsim,wk_secret_2=", "WRITE_KEYS: entry 2 isn't key=app"),
+        ("wk a=ssicsim", "WRITE_KEYS: entry 1's key contains a space"),
+        ("wk_a=b=c", "WRITE_KEYS: entry 1's app 'b=c' must be lowercase letters, digits, - or _"),
+        ("wk_a=SSICSIM", "WRITE_KEYS: entry 1's app 'SSICSIM' must be lowercase letters, digits, - or _"),
+        ("wk_a=ssicsim,wk_a=demo", "WRITE_KEYS: entry 2 repeats an earlier key"),
+    ],
+)
+def test_bad_write_keys_are_named_by_position_never_by_key(value: str, problem: str) -> None:
+    found = problems(WRITE_KEYS=value)
+    assert found == [problem]
+    assert "wk_secret" not in "".join(found)
+
+
+@pytest.mark.parametrize(
+    ("value", "problem"),
+    [
+        ("", 'ALLOWED_ORIGINS: empty. Use "*" or origins like https://app.example.com'),
+        ("*,https://a.com", 'ALLOWED_ORIGINS: "*" must be the only entry'),
+        ("https://a.com/", "ALLOWED_ORIGINS: 'https://a.com/' isn't an origin"),
+        ("https://a.com/app", "ALLOWED_ORIGINS: 'https://a.com/app' isn't an origin"),
+        ("a.com", "ALLOWED_ORIGINS: 'a.com' isn't an origin"),
+        ("ftp://a.com", "ALLOWED_ORIGINS: 'ftp://a.com' isn't an origin"),
+    ],
+)
+def test_bad_origins(value: str, problem: str) -> None:
+    [found] = problems(ALLOWED_ORIGINS=value)
+    assert found.startswith(problem)
+
+
+def test_bad_known_events_and_numbers() -> None:
+    assert problems(KNOWN_EVENTS=" , ") == [
+        "KNOWN_EVENTS: set but empty. Leave it unset to accept every event name"
+    ]
+    assert problems(KNOWN_EVENTS="signup") == ["KNOWN_EVENTS: 'signup' isn't an object_action event name"]
+    assert problems(PORT="http") == ["PORT: 'http' isn't a number"]
+    assert problems(PORT="70000") == ["PORT: 70000 must be from 1 to 65535"]
+    assert problems(SHUTDOWN_TIMEOUT="1.5") == ["SHUTDOWN_TIMEOUT: '1.5' isn't a number"]
+    assert problems(SHUTDOWN_TIMEOUT="-1") == ["SHUTDOWN_TIMEOUT: -1 must be from 0 to 3600"]
+
+
+def test_every_problem_is_reported_at_once() -> None:
+    with pytest.raises(ConfigError) as caught:
+        Config.from_env({"ALLOWED_ORIGINS": "a.com", "PORT": "x"})
+    assert [p.split(":")[0] for p in caught.value.problems] == ["WRITE_KEYS", "ALLOWED_ORIGINS", "PORT"]
+
+
+def test_repr_never_shows_keys() -> None:
+    config = Config.from_env({"WRITE_KEYS": "wk_secret_1=ssicsim,wk_secret_2=demo"})
+    assert "wk_secret" not in repr(config)
+    assert "ssicsim" in repr(config)
