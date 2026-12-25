@@ -175,3 +175,23 @@ def test_an_oversized_body_is_never_held_in_memory() -> None:
         tracemalloc.stop()
     assert remaining[0] > 0, "it read past DRAIN_BYTES"
     assert peak < 1_000_000
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "echoed"),
+    [
+        ("event_id", '"\\ud83d"', False),  # half an emoji: can't be sent back in the response
+        ("page", "[" * 1200 + "]" * 1200, True),  # parses, but too deep to check
+    ],
+)
+def test_odd_events_never_fail_the_batch(
+    post: Post, store: MemoryStore, field: str, value: str, echoed: bool
+) -> None:
+    """Found in review: both used to make the whole batch a 500, which the SDK resends forever."""
+    bad, good = make_event(**{field: "PLACEHOLDER"}), make_event()
+    response = post(json.dumps(make_batch([bad, good])).replace('"PLACEHOLDER"', value))
+    assert response.status_code == 200
+    BATCH_RESPONSE.validate(response.json())
+    [rejected] = response.json()["rejected"]
+    assert (rejected["event_id"], rejected["reason"]) == (bad["event_id"] if echoed else None, "bad_envelope")
+    assert [e["event_id"] for _, e in store.events] == [good["event_id"]]
