@@ -41,11 +41,14 @@ Resending is always safe: the collector drops any event whose `event_id` it has 
 | `personal_data` | The collector's safety-net check found personal data, e.g. a string value containing an email address |
 | `unknown_event` | The event's name isn't in the tracking plan |
 
+When an event breaks several rules, it gets one reason, the most basic: `bad_envelope`, then `bad_timestamp`, then `bad_property`, then `personal_data`, then `unknown_event`.
+
 ## Rules worth knowing
 
 - **Event names are `object_action`** and need at least one underscore. `signup` is invalid; use `signup_completed`.
 - **Unknown fields are ignored within v1.** A newer SDK can add an optional field and an older collector still accepts the event. Breaking changes bump `schema_version` and the `/v1` path. `properties` is the exception: its keys and value types are always checked.
 - **Personal data is kept out by the tracking plan, not by guessing.** Each event's allowed properties are listed in the plan, so a key nobody approved is rejected whatever it's called. The collector also runs an email check on string values, as a safety net for approved properties, like `search_query`, that happen to contain one. Rules based on key names were tried and dropped: they stripped harmless keys like `is_mobile` and missed others like `contact`.
+- **Some valid JSON can't be stored.** A string holding the NUL character (`\u0000`) or a lone surrogate (half of a UTF-16 pair, e.g. `"\ud83d"` from a string cut in the middle of an emoji), or a number too big for a float (`1e400`), is rejected: `bad_property` inside `properties`, `bad_envelope` anywhere else, unknown fields included. Postgres can't hold any of them. Only that event is rejected, never the batch.
 - **Formats need a validator that checks them.** `uuid` and `date-time` are only enforced when formats are turned on: `ajv-formats` in JavaScript, `FormatChecker` in Python.
 - **The `$id` URLs are identifiers, not links.** They don't load in a browser, so tools shouldn't try to fetch them.
 

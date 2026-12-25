@@ -4,12 +4,16 @@ version = "0.0.0"
 description = "A stub analytics collector that follows the collector contract, for testing the SDKs. Not for production."
 requires-python = ">=3.11"
 dependencies = [
+    "collector-contract",
     "fastapi>=0.115",
     "uvicorn>=0.32",
 ]
 
 [project.scripts]
 stub-collector = "stub_collector.__main__:main"
+
+[tool.uv.sources]
+collector-contract = { path = "../collector-contract", editable = true }
 
 [dependency-groups]
 dev = [

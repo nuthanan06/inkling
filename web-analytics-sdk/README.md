@@ -17,6 +17,7 @@ To see it working, follow [`examples/README.md`](examples/README.md).
 | `packages/js-sdk/` | Browser SDK (TypeScript) |
 | `packages/py-sdk/` | Server SDK (Python) |
 | `examples/` | A Next.js app and FastAPI backend using both SDKs, sending to the stub |
+| `collector-contract/` | The contract's batch and event checks in Python, shared by the stub and the production collector (`../collector/`) |
 | `stub-collector/` | A FastAPI app that follows the collector contract, for testing the SDKs. Never deploy it |
 | `scripts/generate.mjs` | Generates every package's types from `schema/` |
 
@@ -31,7 +32,7 @@ From these, `npm run generate` writes:
 
 - TypeScript types to `packages/js-sdk/src/generated/`
 - `TypedDict`s to `packages/py-sdk/src/web_analytics/_generated/`, so the server SDK needs no Pydantic
-- Pydantic models to `stub-collector/stub_collector/generated/`, which the stub validates with
+- Pydantic models to `collector-contract/collector_contract/generated/`, which both collectors validate with
 
 CI fails if the generated files don't match `schema/`.
 
@@ -49,7 +50,7 @@ npm run generate               # after any change to schema/
 npm run lint && npm run typecheck && npm test   # JS SDK: eslint, prettier, tsc, vitest
 npm run test:schema            # compile schema/ with Ajv (strict) and check sample events
 
-# Python (stub-collector/ and packages/py-sdk/): ruff, mypy --strict, pytest
+# Python (collector-contract/, stub-collector/ and packages/py-sdk/): ruff, mypy --strict, pytest
 uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
 ```
 

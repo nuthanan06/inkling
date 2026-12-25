@@ -2,7 +2,7 @@
 //
 //   TypeScript types  -> packages/js-sdk/src/generated/
 //   TypedDicts        -> packages/py-sdk/src/web_analytics/_generated/  (no runtime dependency)
-//   Pydantic models   -> stub-collector/stub_collector/generated/      (validation)
+//   Pydantic models   -> collector-contract/collector_contract/generated/  (validation, both collectors)
 //
 // Run `npm run generate` after changing schema/. CI runs it and fails if the output changed.
 
@@ -112,7 +112,7 @@ codegen(join(root, "packages/py-sdk/src/web_analytics/_generated"), [
   "--output-model-type",
   "typing.TypedDict",
 ]);
-codegen(join(root, "stub-collector/stub_collector/generated"), [
+codegen(join(root, "collector-contract/collector_contract/generated"), [
   "--output-model-type",
   "pydantic_v2.BaseModel",
   // Receivers ignore fields they don't know within v1 (see event.schema.json). Explicit, so

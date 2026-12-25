@@ -6,22 +6,18 @@ or from create_app() in tests.
 
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from collector_contract import MAX_BATCH_BYTES, Accepted, BadBatch, judge, read_batch
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
-from .judge import Accepted, judge
-
-MAX_BATCH_EVENTS = 100
-MAX_BATCH_BYTES = 500 * 1024
 VIEWER_HTML = (Path(__file__).parent / "viewer.html").read_text(encoding="utf-8")
 FAULT_STATUSES = (401, 413, 429, 500)
 
@@ -59,17 +55,6 @@ class StubConfig:
             known_events=frozenset(_split(known)) if known else None,
             fault=Fault(status=int(fault)) if fault else None,
         )
-
-
-class _IncomingBatch(BaseModel):
-    """The batch shell. Events stay raw here so each one can be judged on its own.
-    Unknown fields are ignored, as the contract requires within v1."""
-
-    model_config = ConfigDict(extra="ignore", strict=True)
-
-    sent_at: AwareDatetime
-    events_dropped: int = Field(default=0, ge=0)
-    events: list[Any] = Field(min_length=1)
 
 
 @dataclass
@@ -121,23 +106,9 @@ def create_app(config: StubConfig | None = None) -> FastAPI:
             return _error(
                 413, "batch_too_large", f"body is {len(body)} bytes; the limit is {MAX_BATCH_BYTES}"
             )
-        try:
-            # Pydantic's JSON parser accepts NaN and Infinity, which aren't JSON. A strict
-            # collector would fail the whole body on one, so reject them here too, or the
-            # SDKs' tests pass against the stub and lose whole batches in production.
-            json.loads(body, parse_constant=_reject_constant)
-        except ValueError as error:
-            return _error(400, "bad_batch", f"body: {error}")
-        try:
-            batch = _IncomingBatch.model_validate_json(body)
-        except ValidationError as error:
-            first = error.errors(include_url=False)[0]
-            where = ".".join(str(p) for p in first["loc"]) or "body"
-            return _error(400, "bad_batch", f"{where}: {first['msg']}")
-        if len(batch.events) > MAX_BATCH_EVENTS:
-            return _error(
-                413, "batch_too_large", f"{len(batch.events)} events; the limit is {MAX_BATCH_EVENTS}"
-            )
+        batch = read_batch(body)
+        if isinstance(batch, BadBatch):
+            return _error(batch.status, batch.error, batch.detail)
 
         received_at = _now()
         accepted = duplicates = 0
@@ -199,10 +170,6 @@ def create_app(config: StubConfig | None = None) -> FastAPI:
         return {"ok": True}
 
     return app
-
-
-def _reject_constant(name: str) -> None:
-    raise ValueError(f"{name} is not valid JSON")
 
 
 def _fault_response(fault: Fault) -> Response:
