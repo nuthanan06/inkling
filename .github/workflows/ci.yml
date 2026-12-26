@@ -131,7 +131,7 @@ jobs:
       - name: Stops within its 25-second shutdown limit, on its own
         run: |
           start=$(date +%s)
-          docker stop --time 40 collector
+          docker stop --timeout 40 collector
           test "$(docker inspect -f '{{.State.ExitCode}}' collector)" != 137  # 137: it had to be killed
           test $(( $(date +%s) - start )) -lt 30
       - if: failure()
