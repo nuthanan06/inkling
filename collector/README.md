@@ -2,7 +2,7 @@
 
 The production collector: receives `POST /v1/batch` from both SDKs, following the contract in [`../web-analytics-sdk/schema/`](../web-analytics-sdk/schema/README.md), and stores events. Python with FastAPI; it checks batches and events with [`collector-contract`](../web-analytics-sdk/collector-contract/), the same code the stub collector uses.
 
-**Status:** receives batches and stores them in Postgres.
+**Status:** receives batches and stores them in Postgres. It answers like the stub collector, which [`../conformance/`](../conformance/README.md) checks, and runs in Docker.
 
 ```sh
 WRITE_KEYS="wk_abc=ssicsim,wk_xyz=demo" DATABASE_URL="postgresql://user:password@localhost/inkling" \
@@ -10,6 +10,17 @@ WRITE_KEYS="wk_abc=ssicsim,wk_xyz=demo" DATABASE_URL="postgresql://user:password
 
 WRITE_KEYS="wk_abc=demo" STORE=memory uv run python -m collector   # no database; events are lost on exit
 ```
+
+## Docker
+
+Build from the repo root, since the image includes the contract code from `web-analytics-sdk/collector-contract`:
+
+```sh
+docker build -f collector/Dockerfile -t inkling-collector .
+docker run -p 8080:8080 -e WRITE_KEYS="wk_abc=ssicsim" -e DATABASE_URL="postgresql://user:password@host/inkling" inkling-collector
+```
+
+The image is about 180 MB: Python 3.12 slim, the collector and its dependencies, nothing else from the repo. It runs as a non-root user, has a `HEALTHCHECK` on `/healthz`, and holds no keys or URLs; configuration is the environment, as below. `docker stop` sends SIGTERM, which it handles as in [Stopping](#stopping). Docker waits only 10 seconds by default before killing it, less than the collector's 25-second limit, so stop it with `docker stop --timeout 30` (or set `stop_grace_period: 30s` in Compose). Either way no confirmed event is lost: the SDKs resend anything that wasn't confirmed. CI builds the image, stores a batch in Postgres with it and checks it stops on its own.
 
 ## Configuration
 
@@ -67,3 +78,25 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pyt
 ```
 
 The Postgres tests need a database they can empty: set `TEST_DATABASE_URL` (for example `postgresql://postgres@localhost:5432/collector_test`). Without it they're skipped, except in CI, which runs Postgres 17 and fails if the variable is missing.
+
+[`../conformance/`](../conformance/README.md) sends the same requests to this collector and the stub, and fails where they answer differently. Run it after changing what the collector answers.
+
+## Benchmark
+
+```sh
+DATABASE_URL="postgresql://..." uv run python benchmark.py   # --events, --batch-size, --concurrency, --keep
+```
+
+It starts the collector as its own process, sends it 100,000 events in batches of 20 (the SDKs' size) over 50 connections, and then counts the rows, failing if any confirmed event wasn't stored. Its rows go under an app of their own, `bench_<time>`, and are deleted afterwards unless `--keep` is given, so it's safe to run against a database with real events.
+
+On an Apple Silicon laptop with Postgres 17 on the same machine:
+
+| Connections | Events/s | Latency p50 | p95 | p99 |
+| --- | --- | --- | --- | --- |
+| 20 | 6,200 | 58 ms | 94 ms | 180 ms |
+| 50 | 6,300 | 149 ms | 230 ms | 305 ms |
+| 100 | 6,900 | 285 ms | 323 ms | 364 ms |
+
+Every confirmed event was stored in each run. One collector process is CPU-bound at that rate, with Postgres mostly idle: each Postgres write took about 2 ms. For more, run more collector processes against the same database. Their writes take row locks in the same order, so they can't deadlock.
+
+The benchmark sends with plain asyncio, not httpx: httpx's async client topped out near 250 requests a second here, so it measured itself, not the collector. CI runs a 5,000-event benchmark to check nothing confirmed goes missing; it doesn't check speed, which varies too much on shared runners.

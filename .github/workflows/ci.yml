@@ -70,6 +70,72 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked mypy
       - run: uv run --locked pytest
+      - name: Benchmark, small, to check every confirmed event is stored
+        run: uv run --locked python benchmark.py --events 5000
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+
+  conformance:
+    # The same requests to the stub and the collector (memory and Postgres), which must answer alike.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust  # a throwaway database: no password to leak
+          POSTGRES_DB: collector_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgresql://postgres@localhost:5432/collector_test
+    defaults:
+      run:
+        working-directory: conformance
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked ruff check .
+      - run: uv run --locked mypy
+      - run: uv run --locked pytest
+
+  docker:
+    # The collector's image: it builds, stores a batch in Postgres, and stops cleanly.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: collector_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -f collector/Dockerfile -t inkling-collector .
+      - name: Run it against Postgres
+        run: |
+          docker run -d --name collector --network host \
+            -e WRITE_KEYS=wk_ci=ci -e DATABASE_URL=postgresql://postgres@localhost:5432/collector_test \
+            inkling-collector
+          for i in $(seq 60); do curl -sf localhost:8080/readyz && break; sleep 0.5; done
+          curl -sf localhost:8080/readyz
+      - name: Store a batch, then see the resend counted as duplicates
+        run: |
+          batch=$(python3 -c "import json; print(json.dumps(json.load(open('conformance/batches/py-sdk.json'))[0]))")
+          post() { curl -sf -H 'X-Write-Key: wk_ci' -H 'Content-Type: application/json' --data-binary "$batch" localhost:8080/v1/batch; }
+          test "$(post)" = '{"accepted":4,"duplicates":0,"rejected":[]}'
+          test "$(post)" = '{"accepted":0,"duplicates":4,"rejected":[]}'
+      - name: Stops within its 25-second shutdown limit, on its own
+        run: |
+          start=$(date +%s)
+          docker stop --timeout 40 collector
+          test "$(docker inspect -f '{{.State.ExitCode}}' collector)" != 137  # 137: it had to be killed
+          test $(( $(date +%s) - start )) -lt 30
+      - if: failure()
+        run: docker logs collector
 
   stub-collector:
     runs-on: ubuntu-latest
