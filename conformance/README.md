@@ -25,7 +25,7 @@ The stub has one app and the collector one per write key, so duplicates are only
 
 ## `batches/`
 
-`js-sdk.json` and `py-sdk.json` are batches the SDKs built, written by their own tests: [`conformance-batch.test.ts`](../web-analytics-sdk/packages/js-sdk/test/conformance-batch.test.ts) and [`test_conformance_batch.py`](../web-analytics-sdk/packages/py-sdk/tests/test_conformance_batch.py). Those tests fail when an SDK starts sending something different (IDs and times aside), so the files can't go stale. After changing what an SDK sends, rewrite its file:
+`js-sdk.json` and `py-sdk.json` are batches the SDKs built, written by their own tests: [`conformance-batch.test.ts`](../web-analytics-sdk/packages/js-sdk/test/conformance-batch.test.ts) and [`test_conformance_batch.py`](../web-analytics-sdk/packages/py-sdk/tests/test_conformance_batch.py). Those tests fail when an SDK starts sending something different (IDs, times and the SDK version aside), so the files can't go stale. After changing what an SDK sends, rewrite its file:
 
 ```sh
 cd web-analytics-sdk/packages/js-sdk && UPDATE_CONFORMANCE=1 npx vitest run test/conformance-batch.test.ts

@@ -17,10 +17,11 @@ FILE = Path(__file__).resolve().parents[4] / "conformance" / "batches" / "py-sdk
 
 
 def normalize(batch: Any) -> Any:
-    """IDs and times change on every run; everything else must match."""
+    """IDs and times change on every run, and the SDK version on every release; the rest must match."""
     text = json.dumps(batch)
     text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", text)
     text = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", "<time>", text)
+    text = re.sub(r'"sdk_version": *"[^"]*"', '"sdk_version": "<version>"', text)
     return json.loads(text)
 
 

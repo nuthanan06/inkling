@@ -20,7 +20,7 @@ docker build -f collector/Dockerfile -t inkling-collector .
 docker run -p 8080:8080 -e WRITE_KEYS="wk_abc=ssicsim" -e DATABASE_URL="postgresql://user:password@host/inkling" inkling-collector
 ```
 
-The image is about 180 MB: Python 3.12 slim, the collector and its dependencies, nothing else from the repo. It runs as a non-root user, has a `HEALTHCHECK` on `/healthz`, and holds no keys or URLs; configuration is the environment, as below. `docker stop` sends SIGTERM, which it handles as in [Stopping](#stopping). CI builds the image, stores a batch in Postgres with it and checks it stops on its own.
+The image is about 180 MB: Python 3.12 slim, the collector and its dependencies, nothing else from the repo. It runs as a non-root user, has a `HEALTHCHECK` on `/healthz`, and holds no keys or URLs; configuration is the environment, as below. `docker stop` sends SIGTERM, which it handles as in [Stopping](#stopping). Docker waits only 10 seconds by default before killing it, less than the collector's 25-second limit, so stop it with `docker stop --timeout 30` (or set `stop_grace_period: 30s` in Compose). Either way no confirmed event is lost: the SDKs resend anything that wasn't confirmed. CI builds the image, stores a batch in Postgres with it and checks it stops on its own.
 
 ## Configuration
 

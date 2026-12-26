@@ -83,8 +83,11 @@ async def run(database_url: str, total: int, batch_size: int, concurrency: int, 
     print(f"answers     {dict(sorted(result['statuses'].items()))}")
     print(f"confirmed   {result['accepted']:,} events accepted")
     print(f"stored      {stored:,} rows" + ("" if keep else " (now deleted)"))
-    if stored != result["accepted"]:
-        sys.exit(f"benchmark: {result['accepted']:,} events were confirmed but {stored:,} were stored")
+    # Both checks: if every batch were refused, confirmed and stored would both be 0, and match.
+    if stored < result["accepted"]:
+        sys.exit(f"benchmark: {result['accepted']:,} events were confirmed but only {stored:,} were stored")
+    if result["accepted"] < total:
+        sys.exit(f"benchmark: only {result['accepted']:,} of {total:,} events were confirmed")
 
 
 async def _send(port: int, bodies: list[bytes], concurrency: int) -> dict[str, Any]:

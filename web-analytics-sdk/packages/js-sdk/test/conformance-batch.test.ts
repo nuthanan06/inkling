@@ -13,12 +13,13 @@ import { memoryTransport } from "../src/testing.js";
 // import.meta.dirname, not new URL(): under jsdom, URL is jsdom's, which node:url refuses.
 const file = join(import.meta.dirname, "../../../../conformance/batches/js-sdk.json");
 
-/** IDs and times change on every run; everything else must match. */
+/** IDs and times change on every run, and the SDK version on every release; the rest must match. */
 const normalize = (batch: Batch): unknown =>
   JSON.parse(
     JSON.stringify(batch)
       .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>")
-      .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z/g, "<time>"),
+      .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z/g, "<time>")
+      .replace(/"sdk_version":"[^"]*"/g, '"sdk_version":"<version>"'),
   );
 
 it("sends the batch the conformance suite uses", async () => {
