@@ -1,0 +1,10 @@
+# Only what the image needs: no virtualenvs, caches, tests or anything else from the repo.
+**
+!collector/pyproject.toml
+!collector/uv.lock
+!collector/README.md
+!collector/collector/**
+!web-analytics-sdk/collector-contract/pyproject.toml
+!web-analytics-sdk/collector-contract/README.md
+!web-analytics-sdk/collector-contract/collector_contract/**
+**/__pycache__

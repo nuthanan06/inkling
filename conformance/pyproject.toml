@@ -1,0 +1,26 @@
+[project]
+name = "inkling-conformance"
+version = "0.0.0"
+description = "Sends the same requests to the stub collector and the production collector, and checks they answer alike."
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+    "jsonschema[format-nongpl]>=4.23",
+    "types-jsonschema",
+    "ruff>=0.8",
+    "mypy>=1.13",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["tests"]

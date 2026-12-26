@@ -1,0 +1,104 @@
+[
+  {
+    "sent_at": "2026-12-26T02:30:10.799Z",
+    "events_dropped": 0,
+    "events": [
+      {
+        "event_id": "8105952b-32ed-4eb8-bb1a-3f269f31e5c3",
+        "name": "csv_exported",
+        "source": "client",
+        "user_id": null,
+        "session_id": "748d2705-cde4-4192-a04f-e71a1c114e6f",
+        "target_type": "delegate",
+        "target_id": "d_456",
+        "page": "/",
+        "timestamp": "2026-12-26T02:30:10.797Z",
+        "schema_version": 1,
+        "context": {
+          "sdk_version": "1.0.0",
+          "app_version": "1.4.2",
+          "viewport": {
+            "width": 1024,
+            "height": 768
+          }
+        },
+        "properties": {
+          "row_count": 42,
+          "format": "csv",
+          "filtered": true,
+          "note": null,
+          "ratio": 0.5
+        }
+      },
+      {
+        "event_id": "90b307a3-d179-4f56-9ec3-39a5cc3024c2",
+        "name": "report_viewed",
+        "source": "client",
+        "user_id": "u_123",
+        "session_id": "748d2705-cde4-4192-a04f-e71a1c114e6f",
+        "target_type": null,
+        "target_id": null,
+        "page": "/",
+        "timestamp": "2026-12-26T02:30:10.798Z",
+        "schema_version": 1,
+        "context": {
+          "sdk_version": "1.0.0",
+          "app_version": "1.4.2",
+          "viewport": {
+            "width": 1024,
+            "height": 768
+          }
+        },
+        "properties": {}
+      },
+      {
+        "event_id": "b45e3b49-c46a-42c7-94a8-df0c8a349226",
+        "name": "search_ran",
+        "source": "client",
+        "user_id": "u_123",
+        "session_id": "748d2705-cde4-4192-a04f-e71a1c114e6f",
+        "target_type": null,
+        "target_id": null,
+        "page": "/",
+        "timestamp": "2026-12-26T02:30:10.798Z",
+        "schema_version": 1,
+        "context": {
+          "sdk_version": "1.0.0",
+          "app_version": "1.4.2",
+          "viewport": {
+            "width": 1024,
+            "height": 768
+          }
+        },
+        "properties": {
+          "query_length": 12,
+          "locale": "fr-CA",
+          "label": "Café ☕ été"
+        }
+      },
+      {
+        "event_id": "47e33e5d-cd86-4cef-bd69-2d1e33159124",
+        "name": "delegate_updated",
+        "source": "client",
+        "user_id": "u_123",
+        "session_id": "748d2705-cde4-4192-a04f-e71a1c114e6f",
+        "target_type": "delegate",
+        "target_id": "d_789",
+        "page": "/",
+        "timestamp": "2026-12-26T02:30:10.799Z",
+        "schema_version": 1,
+        "context": {
+          "sdk_version": "1.0.0",
+          "app_version": "1.4.2",
+          "viewport": {
+            "width": 1024,
+            "height": 768
+          }
+        },
+        "properties": {
+          "field_count": 3
+        }
+      }
+    ]
+  }
+]

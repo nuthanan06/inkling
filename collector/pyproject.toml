@@ -37,5 +37,5 @@ testpaths = ["tests"]
 
 [tool.mypy]
 strict = true
-files = ["collector", "tests"]
+files = ["collector", "tests", "benchmark.py"]
 plugins = ["pydantic.mypy"]
