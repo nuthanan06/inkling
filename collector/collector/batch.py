@@ -20,7 +20,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
-from .store import Event, Store
+from .store import Event, Store, StoreUnavailable
 
 log = logging.getLogger("collector")
 
@@ -73,6 +73,7 @@ async def receive_batch(
         return _error(batch.status, batch.error, batch.detail)
 
     received_at = _now()
+    sent_at = batch.sent_at.isoformat()
     to_store: dict[str, Event] = {}
     repeats = 0
     rejected: list[dict[str, Any]] = []
@@ -87,11 +88,15 @@ async def receive_batch(
             to_store[verdict.event_id] = {
                 **verdict.event,
                 "event_id": verdict.event_id,
+                "sent_at": sent_at,
                 "received_at": received_at,
             }
 
     try:
         new = await store.insert(app, list(to_store.values())) if to_store else set()
+    except StoreUnavailable:
+        # Logged once by the store. Nothing was stored, so the resend loses nothing.
+        return _error(503, "unavailable", "storage is unavailable; resend the batch later")
     except Exception as error:
         # 5xx makes the SDK resend the batch later, which is safe: stored events count as
         # duplicates then. Only the error's type is logged; its message could hold event data.

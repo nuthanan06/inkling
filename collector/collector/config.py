@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urlsplit
 
 _APP_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -30,13 +31,16 @@ class Config:
     port: int = 8080
     shutdown_timeout: int = 25
     """Seconds to let in-flight requests finish after SIGTERM."""
+    store: Literal["postgres", "memory"] = "memory"
+    database_url: str | None = None
+    """Required when store is postgres. Holds a password, so it's never shown or logged."""
 
     def __repr__(self) -> str:
-        # Never show the keys, e.g. in a traceback or a log line.
+        # Never show the keys or the database URL, e.g. in a traceback or a log line.
         apps = sorted(set(self.write_keys.values()))
         return (
             f"Config(apps={apps}, allowed_origins={self.allowed_origins}, host={self.host!r}, "
-            f"port={self.port}, known_events={'set' if self.known_events else None})"
+            f"port={self.port}, known_events={'set' if self.known_events else None}, store={self.store!r})"
         )
 
     @classmethod
@@ -48,6 +52,7 @@ class Config:
         known = _known_events(env.get("KNOWN_EVENTS"), problems)
         port = _number(env, "PORT", "8080", int, problems, low=1, high=65535)
         timeout = _number(env, "SHUTDOWN_TIMEOUT", "25", int, problems, low=0, high=3600)
+        store, database_url = _store(env, problems)
         if problems:
             raise ConfigError(problems)
         return cls(
@@ -57,7 +62,33 @@ class Config:
             host=env.get("HOST", "0.0.0.0"),
             port=int(port),
             shutdown_timeout=int(timeout),
+            store=store,
+            database_url=database_url,
         )
+
+
+def _store(env: Mapping[str, str], problems: list[str]) -> tuple[Literal["postgres", "memory"], str | None]:
+    """STORE (postgres by default, or memory) and DATABASE_URL. The URL is never quoted in a
+    problem: it holds the database password."""
+    store = env.get("STORE", "postgres").strip().lower()
+    url = env.get("DATABASE_URL", "").strip() or None
+    if store == "memory":
+        return "memory", None
+    if store != "postgres":
+        problems.append(f"STORE: {store!r} must be postgres or memory")
+        return "memory", None
+    if url is None:
+        problems.append(
+            "DATABASE_URL: not set. Set it to postgresql://user:password@host/db, or STORE=memory"
+        )
+        return "postgres", None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        parts = urlsplit("")
+    if parts.scheme not in ("postgres", "postgresql") or not (parts.netloc or parts.query):
+        problems.append("DATABASE_URL: isn't a postgresql://user:password@host/db URL")
+    return "postgres", url
 
 
 def _split(value: str) -> list[str]:

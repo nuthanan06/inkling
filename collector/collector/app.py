@@ -24,6 +24,7 @@ READY_TIMEOUT = 2.0
 def create_app(config: Config, store: Store) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await store.open()
         log.info("collector started for apps %s", ", ".join(sorted(set(config.write_keys.values()))))
         yield
         # Runs after uvicorn has stopped accepting and in-flight requests have finished.

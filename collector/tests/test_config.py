@@ -7,8 +7,11 @@ from collector import Config, ConfigError
 
 def problems(**env: str) -> list[str]:
     with pytest.raises(ConfigError) as caught:
-        Config.from_env({"WRITE_KEYS": "wk_abc=ssicsim", **env})
+        Config.from_env({"WRITE_KEYS": "wk_abc=ssicsim", "STORE": "memory", **env})
     return caught.value.problems
+
+
+DB = "postgresql://collector:s3cret_pw@db.internal:5432/inkling"
 
 
 def test_a_full_configuration() -> None:
@@ -20,16 +23,19 @@ def test_a_full_configuration() -> None:
             "HOST": "127.0.0.1",
             "PORT": "9000",
             "SHUTDOWN_TIMEOUT": "3",
+            "STORE": "memory",
         }
     )
     assert config.write_keys == {"wk_abc": "ssicsim", "wk_xyz": "demo"}
     assert config.allowed_origins == ("https://app.example.com", "http://localhost:3000")
     assert config.known_events == frozenset({"csv_exported", "delegate_updated"})
     assert (config.host, config.port, config.shutdown_timeout) == ("127.0.0.1", 9000, 3)
+    assert (config.store, config.database_url) == ("memory", None)
 
 
 def test_defaults() -> None:
-    config = Config.from_env({"WRITE_KEYS": "wk_abc=ssicsim"})
+    config = Config.from_env({"WRITE_KEYS": "wk_abc=ssicsim", "DATABASE_URL": DB})
+    assert (config.store, config.database_url) == ("postgres", DB)
     assert config.allowed_origins == ("*",)
     assert config.known_events is None
     assert (config.host, config.port, config.shutdown_timeout) == ("0.0.0.0", 8080, 25)
@@ -38,7 +44,7 @@ def test_defaults() -> None:
 @pytest.mark.parametrize("env", [{}, {"WRITE_KEYS": ""}, {"WRITE_KEYS": ","}, {"WRITE_KEYS": " , ,"}])
 def test_write_keys_are_required(env: dict[str, str]) -> None:
     with pytest.raises(ConfigError) as caught:
-        Config.from_env(env)
+        Config.from_env({"STORE": "memory", **env})
     assert caught.value.problems == [
         'WRITE_KEYS: not set. Set it to key=app pairs, e.g. "wk_abc=ssicsim,wk_xyz=demo"'
     ]
@@ -82,7 +88,9 @@ def test_bad_origins(value: str, problem: str) -> None:
 
 
 def test_origins_are_lowercased_as_browsers_send_them() -> None:
-    config = Config.from_env({"WRITE_KEYS": "wk_a=demo", "ALLOWED_ORIGINS": "https://App.Example.com"})
+    config = Config.from_env(
+        {"WRITE_KEYS": "wk_a=demo", "ALLOWED_ORIGINS": "https://App.Example.com", "STORE": "memory"}
+    )
     assert config.allowed_origins == ("https://app.example.com",)
 
 
@@ -100,10 +108,39 @@ def test_bad_known_events_and_numbers() -> None:
 def test_every_problem_is_reported_at_once() -> None:
     with pytest.raises(ConfigError) as caught:
         Config.from_env({"ALLOWED_ORIGINS": "a.com", "PORT": "x"})
-    assert [p.split(":")[0] for p in caught.value.problems] == ["WRITE_KEYS", "ALLOWED_ORIGINS", "PORT"]
+    assert [p.split(":")[0] for p in caught.value.problems] == [
+        "WRITE_KEYS",
+        "ALLOWED_ORIGINS",
+        "PORT",
+        "DATABASE_URL",
+    ]
 
 
-def test_repr_never_shows_keys() -> None:
-    config = Config.from_env({"WRITE_KEYS": "wk_secret_1=ssicsim,wk_secret_2=demo"})
+def test_repr_never_shows_keys_or_the_database_password() -> None:
+    config = Config.from_env({"WRITE_KEYS": "wk_secret_1=ssicsim,wk_secret_2=demo", "DATABASE_URL": DB})
     assert "wk_secret" not in repr(config)
+    assert "s3cret_pw" not in repr(config)
     assert "ssicsim" in repr(config)
+
+
+@pytest.mark.parametrize(
+    ("env", "problem"),
+    [
+        ({}, "DATABASE_URL: not set. Set it to postgresql://user:password@host/db, or STORE=memory"),
+        ({"STORE": "postgres", "DATABASE_URL": "  "}, "DATABASE_URL: not set."),
+        ({"DATABASE_URL": "mysql://u:s3cret_pw@h/db"}, "DATABASE_URL: isn't a postgresql://"),
+        ({"DATABASE_URL": "postgresql://u:s3cret_pw@[bad"}, "DATABASE_URL: isn't a postgresql://"),
+        ({"STORE": "sqlite"}, "STORE: 'sqlite' must be postgres or memory"),
+    ],
+)
+def test_bad_storage_settings_never_show_the_url(env: dict[str, str], problem: str) -> None:
+    with pytest.raises(ConfigError) as caught:
+        Config.from_env({"WRITE_KEYS": "wk_abc=ssicsim", **env})
+    [found] = caught.value.problems
+    assert found.startswith(problem)
+    assert "s3cret_pw" not in found
+
+
+def test_store_memory_ignores_the_database_url() -> None:
+    config = Config.from_env({"WRITE_KEYS": "wk_abc=ssicsim", "STORE": " Memory ", "DATABASE_URL": "junk"})
+    assert (config.store, config.database_url) == ("memory", None)

@@ -10,7 +10,7 @@ import uvicorn
 
 from .app import create_app
 from .config import Config, ConfigError
-from .store import MemoryStore
+from .store import MemoryStore, Store
 
 
 def main() -> None:
@@ -23,10 +23,18 @@ def main() -> None:
             print(f"  - {problem}", file=sys.stderr)
         sys.exit(2)
 
-    logging.getLogger("collector").warning("storing events in memory: they are lost when it stops")
+    store: Store
+    if config.store == "postgres":
+        assert config.database_url is not None  # from_env guarantees it
+        from .postgres import PostgresStore
+
+        store = PostgresStore(config.database_url)
+    else:
+        logging.getLogger("collector").warning("storing events in memory: they are lost when it stops")
+        store = MemoryStore()
     server = uvicorn.Server(
         uvicorn.Config(
-            create_app(config, MemoryStore()),
+            create_app(config, store),
             host=config.host,
             port=config.port,
             # On SIGTERM uvicorn stops accepting connections, lets in-flight requests finish

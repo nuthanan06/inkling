@@ -10,6 +10,9 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 MAX_BATCH_EVENTS = 100
+MIN_YEAR, MAX_YEAR = 1900, 2200
+"""Years a timestamp or sent_at may have. Outside them, clock-skew correction can overflow a
+date, and no real device clock is that far off."""
 MAX_BATCH_BYTES = 500 * 1024
 
 
@@ -70,6 +73,8 @@ def read_batch(body: bytes) -> Batch | BadBatch:
         where = ".".join(str(part) for part in first["loc"]) or "body"
         return BadBatch(400, "bad_batch", f"{where}: {first['msg']}")
     assert isinstance(events, list)
+    if not MIN_YEAR <= checked.sent_at.year <= MAX_YEAR:
+        return BadBatch(400, "bad_batch", f"sent_at: the year must be from {MIN_YEAR} to {MAX_YEAR}")
 
     if len(events) > MAX_BATCH_EVENTS:
         return BadBatch(413, "batch_too_large", f"{len(events)} events; the limit is {MAX_BATCH_EVENTS}")
