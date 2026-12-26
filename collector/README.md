@@ -22,7 +22,7 @@ From the environment. On any problem it refuses to start, lists every problem an
 | `KNOWN_EVENTS` | unset | The tracking plan's event names, comma-separated. Others are rejected as `unknown_event`. Unset accepts every valid name. |
 | `HOST`, `PORT` | `0.0.0.0`, `8080` | Where to listen |
 | `SHUTDOWN_TIMEOUT` | `25` | Seconds in-flight requests get to finish after SIGTERM |
-| `DATABASE_URL` | required | `postgresql://user:password@host:5432/db`. It holds a password, so it's never logged or quoted in an error. |
+| `DATABASE_URL` | required | `postgresql://user:password@host:5432/db`. It holds a password, so it's never logged or quoted in an error. On Supabase or Neon, use the direct connection, not the transaction pooler: asyncpg is known to have trouble with transaction poolers (untested here). |
 | `STORE` | `postgres` | `memory` keeps events in memory instead, for trying it out and tests. They're lost when it stops. |
 
 Write keys are never logged, and a problem with one names its position in `WRITE_KEYS`, not the key.
@@ -54,6 +54,7 @@ One table, `events`, with a row per event: the v1 fields as columns, `context` a
 - **Rows are sorted by `(app, event_id)` before inserting**, so two collectors writing the same events lock them in the same order and can't deadlock.
 - **One bad batch doesn't fail the others written with it:** if an insert fails for a reason other than the connection, each batch is retried alone, and only the one that fails gets a 500.
 - **The database being down is a 503,** not a crash. The collector starts without it, `/readyz` says so, and it reconnects on its own when the database is back.
+- **A stuck database is a 503 within 5 seconds.** A database that's up but not answering would otherwise hold each batch for longer than the SDKs wait. A batch not stored within 5 seconds gets a 503, and once 20,000 rows are queued, new batches get one straight away, so the queue can't grow without limit. A batch whose write was already under way may still commit; its resend then counts as duplicates.
 
 ## Stopping
 

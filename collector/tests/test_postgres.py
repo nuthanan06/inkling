@@ -288,3 +288,89 @@ def test_over_http_dropped_connections_give_503_then_it_recovers() -> None:
         assert statuses[-1] == 200 and set(statuses) <= {200, 503}
     [row] = run(lambda: sql("SELECT count(*) AS n FROM events"))
     assert row["n"] == 2
+
+
+# A database that's up but stuck (found in review: requests waited 10 to 45+ seconds).
+
+
+async def _lock_events() -> tuple[asyncpg.Connection, Any]:
+    """Another connection holds an exclusive lock on events, so every insert hangs."""
+    conn = await asyncpg.connect(URL)
+    transaction = conn.transaction()
+    await transaction.start()
+    await conn.execute("LOCK TABLE events IN ACCESS EXCLUSIVE MODE")
+    return conn, transaction
+
+
+def test_a_stuck_database_answers_unavailable_within_the_wait_limit() -> None:
+    late = stored(make_event())
+
+    async def scenario() -> tuple[list[tuple[str, float]], set[str], int]:
+        store = PostgresStore(URL or "", timeout=3, wait_timeout=1)
+        await store.open()
+        await store.insert("demo", [stored(make_event())])  # creates the table
+        conn, transaction = await _lock_events()
+        loop = asyncio.get_running_loop()
+
+        async def one(delay: float) -> tuple[str, float]:
+            await asyncio.sleep(delay)  # arriving at different times, behind one stuck write
+            started = loop.time()
+            try:
+                await store.insert("demo", [stored(make_event())])
+                outcome = "stored"
+            except StoreUnavailable:
+                outcome = "unavailable"
+            return outcome, loop.time() - started
+
+        results = await asyncio.gather(*(one(delay) for delay in (0, 0.4, 0.8, 1.6, 2.4)))
+        await transaction.rollback()
+        await conn.close()
+        new = await store.insert("demo", [late])  # the database is back
+        await store.close()
+        [row] = await sql("SELECT count(*) AS n FROM events WHERE event_id = $1", uuid.UUID(late["event_id"]))
+        return list(results), new, row["n"]
+
+    results, new, rows = run(scenario)
+    assert all(outcome == "unavailable" and waited < 1.5 for outcome, waited in results), results
+    assert (new, rows) == ({late["event_id"]}, 1)
+
+
+def test_a_full_queue_is_unavailable_straight_away() -> None:
+    async def scenario() -> tuple[BaseException | set[str], float]:
+        store = PostgresStore(URL or "", timeout=3, wait_timeout=2, max_queued_rows=5)
+        await store.open()
+        await store.insert("demo", [stored(make_event())])
+        conn, transaction = await _lock_events()
+        background = [asyncio.create_task(store.insert("demo", [stored(make_event()) for _ in range(5)]))]
+        await asyncio.sleep(0.2)  # being written, then a second batch fills the queue
+        background.append(asyncio.create_task(store.insert("demo", [stored(make_event()) for _ in range(5)])))
+        await asyncio.sleep(0.1)
+        started = asyncio.get_running_loop().time()
+        [result] = await asyncio.gather(store.insert("demo", [stored(make_event())]), return_exceptions=True)
+        waited = asyncio.get_running_loop().time() - started
+        await asyncio.gather(*background, return_exceptions=True)
+        await transaction.rollback()
+        await conn.close()
+        await store.close()
+        return result, waited
+
+    result, waited = run(scenario)
+    assert isinstance(result, StoreUnavailable)
+    assert waited < 0.1
+
+
+def test_a_failed_write_logs_why(caplog: pytest.LogCaptureFixture) -> None:
+    # Found in review: a wrong database name only logged "storing a batch failed".
+    assert URL is not None
+    wrong = URL.rsplit("/", 1)[0] + "/no_such_database"
+
+    async def scenario() -> BaseException | set[str]:
+        store = PostgresStore(wrong, timeout=2)
+        await store.open()
+        [result] = await asyncio.gather(store.insert("demo", [stored(make_event())]), return_exceptions=True)
+        await store.close()
+        return result
+
+    result = run(scenario)
+    assert isinstance(result, RuntimeError)
+    assert "storing a batch failed: InvalidCatalogNameError" in caplog.text

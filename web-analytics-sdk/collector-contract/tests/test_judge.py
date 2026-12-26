@@ -146,3 +146,26 @@ def test_deep_nesting_is_rejected_not_raised() -> None:
     event["context"]["x"] = nested
     verdict = judge(event, known_events=None)
     assert verdict == Rejected(event["event_id"], "bad_envelope", "event: nested too deeply")
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "ok"),
+    [
+        ("1900-01-01T00:00:00Z", True),
+        ("2200-12-31T23:59:59Z", True),
+        ("1899-12-31T23:59:59Z", False),
+        ("2201-01-01T00:00:00Z", False),
+        ("9999-12-31T23:59:59Z", False),  # found in review: overflowed skew correction, a 500
+        ("0001-01-01T00:00:00+00:00", False),
+    ],
+)
+def test_the_timestamp_year_must_be_from_1900_to_2200(timestamp: str, ok: bool) -> None:
+    event = make_event(timestamp=timestamp)
+    if ok:
+        assert isinstance(judge(event, known_events=None), Accepted)
+    else:
+        assert rejection(event) == ("bad_timestamp", "timestamp: the year must be from 1900 to 2200")
+
+
+def test_a_far_off_year_still_outranks_a_bad_property() -> None:
+    assert rejection(make_event(timestamp="9999-12-31T23:59:59Z", properties={"x": {}}))[0] == "bad_timestamp"

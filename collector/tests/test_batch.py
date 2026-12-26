@@ -203,3 +203,22 @@ def test_an_event_id_in_capitals_is_the_same_event(post: Post, store: MemoryStor
     assert post(make_batch([{**event, "event_id": event["event_id"].upper()}])).json()["accepted"] == 1
     assert post(make_batch([event])).json() == {"accepted": 0, "duplicates": 1, "rejected": []}
     assert [e["event_id"] for _, e in store.events] == [event["event_id"]]  # stored lowercase
+
+
+def test_a_far_off_timestamp_year_rejects_only_that_event(post: Post, store: MemoryStore) -> None:
+    """Found in review: year 9999 overflowed clock-skew correction, a 500 for the whole batch."""
+    odd, good = make_event(timestamp="9999-12-31T23:59:59Z"), make_event()
+    response = post(make_batch([odd, good]))
+    assert response.status_code == 200
+    assert response.json()["rejected"] == [
+        {
+            "event_id": odd["event_id"],
+            "reason": "bad_timestamp",
+            "detail": "timestamp: the year must be from 1900 to 2200",
+        }
+    ]
+    assert [e["event_id"] for _, e in store.events] == [good["event_id"]]
+
+
+def test_a_far_off_sent_at_year_is_a_400(post: Post) -> None:
+    assert error_of(post(make_batch([make_event()], sent_at="9999-12-31T23:59:59Z"))) == (400, "bad_batch")

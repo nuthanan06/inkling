@@ -8,8 +8,9 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
+from .batch import MAX_YEAR, MIN_YEAR
 from .generated.event_schema import AnalyticsEvent, Context, Traits, Viewport
 from .personal_data import find_personal_data
 
@@ -71,6 +72,19 @@ def _echoable_id(raw: Any) -> str | None:
     return event_id
 
 
+_TIMESTAMP = TypeAdapter(AwareDatetime)
+
+
+def _timestamp_year(value: Any) -> int | None:
+    """The timestamp's year, or None if it isn't a valid timestamp (Pydantic reports that)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return _TIMESTAMP.validate_json(json.dumps(value), strict=True).year
+    except ValidationError:
+        return None
+
+
 def _judge(raw: Any, known_events: frozenset[str] | None) -> Accepted | Rejected:
     event_id = _echoable_id(raw)
 
@@ -103,6 +117,9 @@ def _judge(raw: Any, known_events: frozenset[str] | None) -> Accepted | Rejected
     null_field = _null_optional_field(raw)
     if null_field:
         by_reason.setdefault("bad_envelope", f"{null_field}: must be omitted, not null")
+    year = _timestamp_year(raw.get("timestamp"))
+    if year is not None and not MIN_YEAR <= year <= MAX_YEAR:
+        by_reason.setdefault("bad_timestamp", f"timestamp: the year must be from {MIN_YEAR} to {MAX_YEAR}")
     if by_reason:
         reason = next(r for r in _REASON_PRIORITY if r in by_reason)
         return Rejected(event_id, reason, by_reason[reason])

@@ -65,3 +65,13 @@ def test_too_many_events_is_413_and_comes_after_400() -> None:
     )
     assert isinstance(read_batch(body(events=[{}] * MAX_BATCH_EVENTS)), Batch)
     assert bad(body(events=[{}] * (MAX_BATCH_EVENTS + 1), events_dropped="x"))[0] == 400
+
+
+@pytest.mark.parametrize("sent_at", ["9999-12-31T23:59:59Z", "1899-12-31T23:59:59Z", "2201-01-01T00:00:00Z"])
+def test_the_sent_at_year_must_be_from_1900_to_2200(sent_at: str) -> None:
+    assert bad(body(sent_at=sent_at)) == (400, "bad_batch", "sent_at: the year must be from 1900 to 2200")
+
+
+@pytest.mark.parametrize("sent_at", ["1900-01-01T00:00:00Z", "2200-12-31T23:59:59Z"])
+def test_the_edge_years_are_allowed(sent_at: str) -> None:
+    assert isinstance(read_batch(body(sent_at=sent_at)), Batch)

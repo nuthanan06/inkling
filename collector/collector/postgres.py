@@ -56,7 +56,7 @@ RETURNING app, event_id
 Row = tuple[Any, ...]
 
 
-@dataclass
+@dataclass(eq=False)  # compared by identity, so removing one from the queue removes that one
 class _Waiting:
     """One insert() call waiting for the writer: its rows, and the future its caller awaits."""
 
@@ -65,11 +65,24 @@ class _Waiting:
 
 
 class PostgresStore:
-    def __init__(self, dsn: str, *, pool_size: int = 10, timeout: float = 10.0, max_rows: int = 2000) -> None:
+    def __init__(
+        self,
+        dsn: str,
+        *,
+        pool_size: int = 10,
+        timeout: float = 10.0,
+        max_rows: int = 2000,
+        wait_timeout: float = 5.0,
+        max_queued_rows: int = 20_000,
+    ) -> None:
         self._dsn = dsn
         self._pool_size = pool_size
         self._timeout = timeout
         self._max_rows = max_rows
+        # A database that's up but stuck would otherwise hold every request for `timeout` per
+        # write round, longer than the SDKs wait (10s), and the queue would grow without limit.
+        self._wait_timeout = wait_timeout
+        self._max_queued_rows = max_queued_rows
         self._pool: asyncpg.Pool | None = None
         self._migrated = False
         self._migrate_lock = asyncio.Lock()
@@ -92,11 +105,20 @@ class PostgresStore:
     async def insert(self, app: str, events: Sequence[Event]) -> set[str]:
         if not events:
             return set()
+        if sum(len(queued.rows) for queued in self._queue) >= self._max_queued_rows:
+            raise StoreUnavailable  # the database is falling behind: ask senders to come back later
         waiting = _Waiting([_row(app, event) for event in events])
         self._queue.append(waiting)
         if self._writer is None or self._writer.done():
             self._writer = asyncio.create_task(self._write_queued())
-        return await waiting.done
+        try:
+            return await asyncio.wait_for(waiting.done, self._wait_timeout)
+        except TimeoutError:
+            # Still queued: it won't be written. Already being written: it may still commit, and
+            # the resend then counts its events as duplicates. Either way nothing is lost.
+            if waiting in self._queue:
+                self._queue.remove(waiting)
+            raise StoreUnavailable from None
 
     async def ready(self) -> bool:
         try:
@@ -151,11 +173,11 @@ class PostgresStore:
             log.warning("database unavailable: %s", type(error).__name__)
             for waiting in round_:
                 _settle(waiting, error=StoreUnavailable())
-        except Exception:
+        except Exception as error:
             # Not a connection problem, so possibly one batch's data. Write each batch on its
             # own, so the others still succeed and only the bad one gets a 500.
             if len(round_) == 1:
-                log.error("storing a batch failed")
+                log.error("storing a batch failed: %s", type(error).__name__)
                 _settle(round_[0], error=RuntimeError("couldn't store the batch"))
                 return
             for waiting in round_:
