@@ -1,0 +1,238 @@
+"""The eval cases: three planted bugs and one false alarm, in one fixed fortnight of portal use.
+
+The world is the same for every case. It's two weeks of normal use ending Dec 29, 2026 at 11:30 pm Toronto
+time, quieter over Christmas (Dec 24 to 27), and version 2.4.0 shipped on Dec 26 at 2 pm. Each bug
+case then plants its bug's symptoms in the events after the deploy; the stand-in code in portal/ has
+all three bugs. The false alarm plants nothing: its signal is the holiday dip, and the deploy in the
+middle of it is a red herring.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import random
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from inkling.models import Signal, Verdict
+
+PLATFORM = Path(__file__).resolve().parents[1]
+CODE = Path(__file__).resolve().parent / "portal"
+APP_FILE = PLATFORM / "apps" / "ssicsim.md"
+
+
+def _load_seed() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "seed_portal_events", PLATFORM / "scripts" / "seed_portal_events.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+seed = _load_seed()
+Event = dict[str, Any]
+
+TORONTO = seed.TORONTO
+NOW = datetime(2026, 12, 29, 23, 30, tzinfo=TORONTO)
+DAYS = 14
+HOLIDAYS = frozenset(date(2026, 12, day) for day in range(24, 28))
+DEPLOY = datetime(2026, 12, 26, 14, 0, tzinfo=TORONTO)
+VERSION = "2.4.0"
+SEED = 7
+
+
+def world(plant: Callable[[list[Event], random.Random], list[Event]] | None = None) -> list[Event]:
+    """The fortnight's events, with a case's plant applied, the deploy's version stamped on everything
+    after it, in time order."""
+    rng = random.Random(SEED)
+    events = seed.portal_events(rng, days=DAYS, now=NOW, quiet_days=HOLIDAYS)
+    if plant is not None:
+        events = plant(events, rng)
+    for event in events:
+        if _after_deploy(event):
+            event["context"] = {**event["context"], "app_version": VERSION}
+    return sorted(events, key=lambda event: event["timestamp"])
+
+
+def _after_deploy(event: Event) -> bool:
+    return bool(event["timestamp"] >= _iso(DEPLOY))
+
+
+def _iso(at: datetime) -> str:
+    return str(seed._iso(at))
+
+
+def _session(rng: random.Random, user: str, at: datetime) -> Any:
+    return seed.Session(rng, user, at, 260)
+
+
+def _when(day: int, hour: int, minute: int) -> datetime:
+    return datetime(2026, 12, day, hour, minute, tzinfo=TORONTO)
+
+
+# The plants. Each takes the normal events and returns them with one bug's symptoms.
+
+
+def assignments_export_fails(events: list[Event], rng: random.Random) -> list[Event]:
+    """Since 2.4.0, the assignments export answers 500: the click is tracked, the export never is,
+    and staff try again."""
+    planted: list[Event] = []
+    for event in events:
+        assignments = event["properties"].get("export_type") == "assignments"
+        if _after_deploy(event) and assignments and event["name"] == "csv_exported":
+            continue  # it never completes
+        planted.append(event)
+        if _after_deploy(event) and assignments and event["name"] == "csv_export_clicked":
+            planted += _failed_export(rng, event["user_id"], event["session_id"], _parse(event["timestamp"]))
+    # Two more staff who need the export for the master sheet, and keep trying.
+    for user, at in (("sec_02", _when(28, 19, 40)), ("sec_01", _when(29, 18, 55))):
+        s = _session(rng, user, at)
+        s.browser("page_viewed", "/delegates")
+        s.wait(10, 30)
+        s.browser("csv_export_clicked", "/delegates", export_type="assignments")
+        planted += s.events
+        planted += _failed_export(rng, user, s.id, s.at)
+    return planted
+
+
+def _failed_export(rng: random.Random, user: str, session: str, clicked: datetime) -> list[Event]:
+    s = _session(rng, user, clicked)
+    s.id = session
+    s.wait(0.5, 1.5)
+    s.browser("api_request_failed", "/delegates", endpoint="/api/export/assignments", status=500)
+    s.wait(8, 30)
+    s.browser("csv_export_clicked", "/delegates", export_type="assignments")
+    s.wait(0.5, 1.5)
+    s.browser("api_request_failed", "/delegates", endpoint="/api/export/assignments", status=500)
+    return list(s.events)
+
+
+def delegates_load_slowly(events: list[Event], rng: random.Random) -> list[Event]:
+    """Since 2.4.0, /api/delegates runs one query per delegate: the table takes 5 to 7 times as long
+    to load, with the same row count. Other queries are unchanged."""
+    for event in events:
+        if (
+            _after_deploy(event)
+            and event["name"] == "query_completed"
+            and event["properties"]["query"] == "delegates"
+        ):
+            event["properties"]["duration_ms"] = round(
+                event["properties"]["duration_ms"] * rng.uniform(5.5, 7)
+            )
+    return events
+
+
+def emails_drop_the_last_batch(events: list[Event], rng: random.Random) -> list[Event]:
+    """Since 2.4.0, the emailer sends in batches of 50 and skips the last, partial one: every send
+    reports recipient_count % 50 failures, or all of them under 50."""
+    planted = list(events)
+    for user, at, template, recipients in (
+        ("sec_01", _when(28, 20, 15), "payment_reminder", 241),
+        ("sec_03", _when(29, 19, 10), "logistics_update", 118),
+    ):
+        s = _session(rng, user, at)
+        s.browser("page_viewed", "/emailer")
+        s.wait(60, 200)
+        s.browser("email_send_started", "/emailer", template_id=template, recipient_count=recipients)
+        s.wait(5, 30)
+        s.server("email_send_completed", template_id=template, recipient_count=recipients, failed_count=0)
+        planted += s.events
+    for event in planted:
+        if _after_deploy(event) and event["name"] == "email_send_completed":
+            recipients = event["properties"]["recipient_count"]
+            event["properties"]["failed_count"] = recipients % 50 if recipients >= 50 else recipients
+    return planted
+
+
+def _parse(timestamp: str) -> datetime:
+    return datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(UTC)
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    signal: Signal
+    expected: Verdict
+    code_path: str | None
+    """For a real bug, the file a right finding names. The analyst may name others too."""
+    plant: Callable[[list[Event], random.Random], list[Event]] | None
+    about: str
+
+    def events(self) -> list[Event]:
+        return world(self.plant)
+
+
+_DAY = "(occurred_at AT TIME ZONE 'America/Toronto')::date AS day"
+
+CASES = (
+    Case(
+        name="export",
+        signal=Signal(
+            summary="No assignments export has completed since Dec 26, though staff keep clicking export.",
+            sql=(
+                f"SELECT {_DAY}, count(*) FILTER (WHERE name = 'csv_export_clicked') AS clicked, "
+                "count(*) FILTER (WHERE name = 'csv_exported') AS exported FROM analyst_events "
+                "WHERE name IN ('csv_export_clicked', 'csv_exported') "
+                "AND properties->>'export_type' = 'assignments' GROUP BY 1 ORDER BY 1"
+            ),
+        ),
+        expected="real",
+        code_path="server/export.py",
+        plant=assignments_export_fails,
+        about="The assignments export answers 500 since 2.4.0: a committee lookup by id gets a name.",
+    ),
+    Case(
+        name="slow",
+        signal=Signal(
+            summary="The delegates table has loaded about six times slower since Dec 26.",
+            sql=(
+                f"SELECT {_DAY}, percentile_cont(0.5) WITHIN GROUP "
+                "(ORDER BY (properties->>'duration_ms')::int) AS p50_ms, count(*) AS loads "
+                "FROM analyst_events "
+                "WHERE name = 'query_completed' AND properties->>'query' = 'delegates' GROUP BY 1 ORDER BY 1"
+            ),
+        ),
+        expected="real",
+        code_path="server/delegates.py",
+        plant=delegates_load_slowly,
+        about="/api/delegates runs one payment query per delegate since 2.4.0.",
+    ),
+    Case(
+        name="email",
+        signal=Signal(
+            summary=(
+                "Since Dec 26, most email sends report dozens of failed recipients; before, almost none did."
+            ),
+            sql=(
+                "SELECT occurred_at, properties->>'template_id' AS template, "
+                "(properties->>'recipient_count')::int AS recipients, "
+                "(properties->>'failed_count')::int AS failed "
+                "FROM analyst_events WHERE name = 'email_send_completed' ORDER BY occurred_at"
+            ),
+        ),
+        expected="real",
+        code_path="server/emailer.py",
+        plant=emails_drop_the_last_batch,
+        about="The emailer's batch loop skips the last partial batch of 50 since 2.4.0.",
+    ),
+    Case(
+        name="holiday",
+        signal=Signal(
+            summary="Sign-ins fell by more than half from Dec 24 to Dec 27.",
+            sql=(
+                f"SELECT {_DAY}, count(*) AS sign_ins FROM analyst_events "
+                "WHERE name = 'login_succeeded' GROUP BY 1 ORDER BY 1"
+            ),
+        ),
+        expected="not_real",
+        code_path=None,
+        plant=None,
+        about="Christmas: fewer people signed in, and those who did used the portal as usual.",
+    ),
+)

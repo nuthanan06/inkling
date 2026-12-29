@@ -15,6 +15,7 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
 | `inkling/prompt.md` | The analyst's own instructions |
 | `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events and what's normal. For now, the SSICSIM admin portal |
+| `evals/` | Three planted bugs and one false alarm, with a runner that grades the analyst over several runs each: see [`evals/README.md`](evals/README.md) |
 | `scripts/seed_portal_events.py` | Two weeks of normal portal use, sent through a collector |
 
 ## Asking a question
@@ -110,7 +111,9 @@ A finding that doesn't fit goes back to the model with the reason, up to 3 times
 - **Its shape.** For example, a `real` finding needs evidence, and a `missing_data` finding needs `missing`.
 - **Its numbers** (`inkling/evidence.py`). Each evidence query is run again, and every number listed for it must be in the result, as written or rounded to as many decimals as the quote has. A rate can also be quoted as a percentage, so 0.6667 can be quoted as 0.67, 0.7 or 66.7, but 1,113 can't be quoted as 1,100. A wrong number goes back with the query's real result, so the model can see what it should have said.
 
-The numbers check catches a number the model misread, rounded too far or made up, and a query it changed after running it. It can't catch a true number that doesn't mean what the claim says; that's what the evals are for. An investigation gets 30 steps (`--max-steps`).
+The numbers check catches a number the model misread, rounded too far or made up, and a query it changed after running it. It can't catch a true number that doesn't mean what the claim says; that's what the evals are for.
+
+An investigation gets 30 steps (`--max-steps`).
 
 ### Looking at the code
 

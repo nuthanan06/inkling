@@ -15,8 +15,8 @@ import json
 import random
 import sys
 import uuid
-from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from collections.abc import Collection, Iterator
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib import error, request
 from zoneinfo import ZoneInfo
@@ -30,6 +30,7 @@ EXPORT_WEIGHTS = [6, 2, 1, 1]
 TEMPLATE_IDS = ["assignment_notice", "logistics_update", "payment_reminder"]
 CONTEXT = {"sdk_version": "seed-1", "app_version": "2.3.0"}
 VIEWPORT = {"width": 1440, "height": 900}
+QUIET_SHARE = 0.35
 
 Event = dict[str, Any]
 
@@ -92,8 +93,11 @@ def _event(
     }
 
 
-def portal_events(rng: random.Random, *, days: int, now: datetime) -> list[Event]:
-    """Every event from `days` days of normal use, ending at `now`, in time order."""
+def portal_events(
+    rng: random.Random, *, days: int, now: datetime, quiet_days: Collection[date] = ()
+) -> list[Event]:
+    """Every event from `days` days of normal use, ending at `now`, in time order. On `quiet_days`,
+    such as holidays, about a third as many people sign in."""
     events: list[Event] = []
     email_sends_left = 0
     for day_index in range(days, -1, -1):
@@ -103,6 +107,8 @@ def portal_events(rng: random.Random, *, days: int, now: datetime) -> list[Event
             email_sends_left = rng.randint(1, 3)  # this week's sends
         delegates = 230 + round(30 * (days - day_index) / max(days, 1))  # late registrations trickle in
         sign_ins = rng.randint(4, 12) if weekday else rng.randint(0, 5)
+        if day in quiet_days:
+            sign_ins = round(sign_ins * QUIET_SHARE)
         for _ in range(sign_ins):
             hour = rng.uniform(18, 23) if rng.random() < 0.75 else rng.uniform(9, 17.5)
             start = datetime(day.year, day.month, day.day, tzinfo=TORONTO) + timedelta(hours=hour)
