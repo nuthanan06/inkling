@@ -5,15 +5,20 @@ from __future__ import annotations
 from pathlib import Path
 
 from anthropic import AsyncAnthropic
-from pydantic_ai import Agent, Tool
+from pydantic_ai import Agent, Tool, ToolOutput
 from pydantic_ai.models import Model, infer_model
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
+from pydantic_ai.output import OutputSpec
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.settings import ModelSettings
 
+from inkling.models import Finding
 from inkling.tools import QUERY_RETRIES, AnalystDeps, query_events
 
 MODEL_NAME = "claude-opus-5-5"
+
+FINDING_RETRIES = 3
+"""Tries the model gets to submit a finding that fits, in a row."""
 
 PLATFORM = Path(__file__).resolve().parents[1]
 INSTRUCTIONS = (Path(__file__).with_name("prompt.md")).read_text().strip()
@@ -69,12 +74,31 @@ def instructions_for(app: str) -> str:
 
 
 def build_analyst(app: str, model: Model | None = None) -> Agent[AnalystDeps, str]:
-    """The analyst agent. `app` is the app's file, such as apps/ssicsim.md. Tests pass a scripted model."""
+    """The analyst, answering a question in words. `app` is the app's file, such as apps/ssicsim.md."""
+    return _agent(app, model, str)
+
+
+def build_investigator(app: str, model: Model | None = None) -> Agent[AnalystDeps, Finding]:
+    """The analyst, investigating a Signal. It ends by calling submit_finding with a Finding."""
+    return _agent(
+        app,
+        model,
+        ToolOutput(
+            Finding, name="submit_finding", description="Submit your finding. Call it once, at the end."
+        ),
+    )
+
+
+def _agent[OutputT](
+    app: str, model: Model | None, output: OutputSpec[OutputT]
+) -> Agent[AnalystDeps, OutputT]:
     chosen = model if model is not None else claude()
     return Agent(
         chosen,
         name="analyst",
         deps_type=AnalystDeps,
+        output_type=output,
+        retries={"output": FINDING_RETRIES},
         instructions=instructions_for(app),
         model_settings=SETTINGS if isinstance(chosen, AnthropicModel) else OTHER_SETTINGS,
         tools=[Tool(query_events, max_retries=QUERY_RETRIES)],

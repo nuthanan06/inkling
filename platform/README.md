@@ -6,9 +6,10 @@ The agents that read an app's events and explain what they find. The plan has fi
 | --- | --- |
 | `inkling/analyst.py` | The analyst agent: its instructions, its model and the request settings |
 | `inkling/harness.py` | Runs an agent and prints every step as it happens |
+| `inkling/models.py` | What the analyst is handed and hands on: a `Signal` in, a `Finding` out |
 | `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
-| `inkling/__main__.py` | The command line: `inkling ask` and `inkling setup-analyst` |
+| `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate` and `inkling setup-analyst` |
 | `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
 | `inkling/prompt.md` | The analyst's own instructions |
 | `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events and what's normal. For now, the SSICSIM admin portal |
@@ -79,6 +80,30 @@ uv run inkling ask "Which pages get the most views?" --model openai:gpt-6.3-astr
 ```
 
 Models other than Claude get none of Claude's settings (effort, refusal fallbacks, summarized thinking), since another API would refuse them; only the 16,000-token output cap carries over. Another Claude is `--model anthropic:claude-sonnet-5-5`.
+
+## Investigating a signal
+
+A signal is something that looks wrong, and the query that shows it. The scout will write them; for now you do:
+
+```sh
+cat > signal.json <<'JSON'
+{"summary": "Delegate exports have failed since Monday.",
+ "sql": "SELECT date_trunc('day', occurred_at) AS day, count(*) FROM analyst_events WHERE name = 'api_request_failed' GROUP BY 1 ORDER BY 1"}
+JSON
+uv run inkling investigate signal.json
+```
+
+The analyst reruns the query, narrows it down, looks for evidence against its own explanation, and ends by calling `submit_finding` with a `Finding`:
+
+| Field | What it holds |
+| --- | --- |
+| `verdict` | `real`, `not_real` (a boring cause, such as one user or a quiet week) or `missing_data` |
+| `summary`, `scope`, `explanation` | The finding in a sentence; where it happens and where it doesn't; the cause |
+| `evidence` | The queries it rests on, each with its claim and the numbers from its result |
+| `evidence_against` | What it checked that could have shown it wrong, and what that showed |
+| `missing` | For `missing_data`: the event or property that would settle it |
+
+A finding that doesn't fit, such as `real` with no evidence, goes back to the model with the reason, up to 3 times in a row. An investigation gets 30 steps (`--max-steps`).
 
 ## What the analyst can and can't do with the database
 

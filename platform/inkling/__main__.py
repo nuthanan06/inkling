@@ -1,4 +1,5 @@
-"""The command line: `inkling ask "question"` and `inkling setup-analyst`."""
+"""The command line: `inkling ask "question"`, `inkling investigate signal.json` and
+`inkling setup-analyst`."""
 
 from __future__ import annotations
 
@@ -10,13 +11,18 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import asyncpg
+from pydantic import ValidationError
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.models import Model
 
 from inkling import harness
 from inkling.access import setup_analyst
-from inkling.analyst import build_analyst, model_named
+from inkling.analyst import build_analyst, build_investigator, model_named
+from inkling.models import Signal
 from inkling.tools import AnalystDeps
+
+INVESTIGATE_STEPS = 30
+"""An investigation narrows down, then checks its own explanation, so it gets more steps than a question."""
 
 
 def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> int:
@@ -25,23 +31,32 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
 
     ask = commands.add_parser("ask", help="Ask the analyst one question, and watch each step it takes.")
     ask.add_argument("question", help="What you want to know, in plain words.")
-    ask.add_argument(
-        "--context",
+    investigate = commands.add_parser(
+        "investigate", help="Hand the analyst a signal, and watch it work out whether it's real."
+    )
+    investigate.add_argument(
+        "signal",
         type=Path,
-        default=Path("apps/ssicsim.md"),
-        help="The app's file: its goals, flows, events and what's normal (default: %(default)s).",
+        help='A JSON file: {"summary": "what looks wrong", "sql": "the query that shows it"}.',
     )
-    ask.add_argument(
-        "--model",
-        default=os.environ.get("INKLING_MODEL"),
-        help="A Pydantic AI model name, e.g. openai:gpt-6.3-astra (default: INKLING_MODEL, else Claude).",
-    )
-    ask.add_argument(
-        "--max-steps",
-        type=int,
-        default=harness.MAX_STEPS,
-        help="Model replies allowed before the run stops without an answer (default: %(default)s).",
-    )
+    for command, steps in ((ask, harness.MAX_STEPS), (investigate, INVESTIGATE_STEPS)):
+        command.add_argument(
+            "--context",
+            type=Path,
+            default=Path("apps/ssicsim.md"),
+            help="The app's file: its goals, flows, events and what's normal (default: %(default)s).",
+        )
+        command.add_argument(
+            "--model",
+            default=os.environ.get("INKLING_MODEL"),
+            help="A Pydantic AI model name, e.g. openai:gpt-6.3-astra (default: INKLING_MODEL, else Claude).",
+        )
+        command.add_argument(
+            "--max-steps",
+            type=int,
+            default=steps,
+            help="Model replies allowed before the run stops without an answer (default: %(default)s).",
+        )
 
     setup = commands.add_parser(
         "setup-analyst",
@@ -68,10 +83,21 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         except Exception as error:  # the provider's own client, e.g. a missing OPENAI_API_KEY
             print(f"Can't use the model {args.model!r}: {type(error).__name__}: {error}", file=sys.stderr)
             return 2
-    return asyncio.run(_ask(args.question, args.context, args.max_steps, model))
+    if args.command == "investigate":
+        try:
+            signal = Signal.model_validate_json(args.signal.read_text())
+        except OSError as error:
+            print(f"Can't read the signal at {args.signal}: {error.strerror}.", file=sys.stderr)
+            return 2
+        except ValidationError as error:
+            print(f"{args.signal} isn't a signal: {error}", file=sys.stderr)
+            return 2
+        return asyncio.run(_run(signal, args.context, args.max_steps, model))
+    return asyncio.run(_run(args.question, args.context, args.max_steps, model))
 
 
-async def _ask(question: str, context_path: Path, max_steps: int, model: Model) -> int:
+async def _run(question: str | Signal, context_path: Path, max_steps: int, model: Model) -> int:
+    """Ask a question, or investigate a signal: the same loop, ending in words or in a Finding."""
     url = os.environ.get("ANALYST_DATABASE_URL", "").strip()
     if not url:
         print("ANALYST_DATABASE_URL isn't set: point it at the database as an analyst role.", file=sys.stderr)
@@ -87,8 +113,14 @@ async def _ask(question: str, context_path: Path, max_steps: int, model: Model) 
         print(f"Can't connect to ANALYST_DATABASE_URL: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
     try:
-        agent = build_analyst(context, model)
-        result = await harness.run(agent, question, AnalystDeps(db=pool), max_steps=max_steps)
+        deps = AnalystDeps(db=pool)
+        if isinstance(question, Signal):
+            investigator = build_investigator(context, model)
+            found = await harness.run(
+                investigator, question.prompt(), deps, max_steps=max_steps, heading="Signal"
+            )
+            return 0 if found is not None else 1
+        result = await harness.run(build_analyst(context, model), question, deps, max_steps=max_steps)
     finally:
         await pool.close()
     return 0 if result is not None else 1
