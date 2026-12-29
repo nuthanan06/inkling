@@ -6,6 +6,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 import asyncpg
@@ -40,6 +41,8 @@ class AnalystDeps:
     db: asyncpg.Pool
     """Connections as an analyst role, which can only read one app's events (see access.py)."""
     limits: QueryLimits = field(default_factory=QueryLimits)
+    code: Path | None = None
+    """The app's code, for search_code and read_file. Without it, those tools aren't offered."""
 
 
 async def query_events(ctx: RunContext[AnalystDeps], sql: str) -> str:

@@ -12,6 +12,7 @@ from pydantic_ai.output import OutputSpec
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.settings import ModelSettings
 
+from inkling.code import check_code, only_with_code, read_file, search_code
 from inkling.evidence import check_evidence
 from inkling.models import Finding
 from inkling.tools import QUERY_RETRIES, AnalystDeps, query_events
@@ -90,6 +91,7 @@ def build_investigator(app: str, model: Model | None = None) -> Agent[AnalystDep
         ),
     )
     agent.output_validator(check_evidence)
+    agent.output_validator(check_code)
     return agent
 
 
@@ -105,5 +107,13 @@ def _agent[OutputT](
         retries={"output": FINDING_RETRIES},
         instructions=instructions_for(app),
         model_settings=SETTINGS if isinstance(chosen, AnthropicModel) else OTHER_SETTINGS,
-        tools=[Tool(query_events, max_retries=QUERY_RETRIES)],
+        tools=[Tool(query_events, max_retries=QUERY_RETRIES), *_code_tools()],
     )
+
+
+def _code_tools() -> list[Tool[AnalystDeps]]:
+    """search_code and read_file, offered only on runs given the app's code."""
+    # Annotated one by one: mypy can't infer Tool's parameters when prepare= is passed.
+    search: Tool[AnalystDeps] = Tool(search_code, max_retries=QUERY_RETRIES, prepare=only_with_code)
+    read: Tool[AnalystDeps] = Tool(read_file, max_retries=QUERY_RETRIES, prepare=only_with_code)
+    return [search, read]
