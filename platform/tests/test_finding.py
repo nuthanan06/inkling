@@ -1,4 +1,7 @@
-"""The investigator: a Signal goes in, the analyst queries, and a Finding comes out."""
+"""The investigator: a Signal goes in, the analyst queries, and a Finding comes out.
+
+The database tests use conftest's `events`: three ssicsim events, so the finding's "3 events" holds up
+when the evidence check runs its query again."""
 
 from __future__ import annotations
 
@@ -104,7 +107,7 @@ def test_a_signal_becomes_the_prompt() -> None:
 
 @pytest.mark.anyio
 async def test_the_investigator_queries_then_submits_a_finding(
-    database: Database, analyst_db: asyncpg.Pool, capsys: pytest.CaptureFixture[str]
+    events: None, analyst_db: asyncpg.Pool, capsys: pytest.CaptureFixture[str]
 ) -> None:
     agent = build_investigator(APP, investigating(finding()))
 
@@ -122,7 +125,7 @@ async def test_the_investigator_queries_then_submits_a_finding(
 
 @pytest.mark.anyio
 async def test_a_finding_that_doesnt_fit_goes_back_to_the_model(
-    database: Database, analyst_db: asyncpg.Pool, capsys: pytest.CaptureFixture[str]
+    events: None, analyst_db: asyncpg.Pool, capsys: pytest.CaptureFixture[str]
 ) -> None:
     agent = build_investigator(APP, investigating(finding(evidence=[]), finding()))
 
@@ -147,7 +150,11 @@ async def test_a_finding_that_doesnt_fit_goes_back_to_the_model(
 
 
 def test_investigate_takes_a_signal_file(
-    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    events: None,
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
     app, signal = tmp_path / "app.md", tmp_path / "signal.json"
     app.write_text(APP)
@@ -184,7 +191,9 @@ def test_claude_is_offered_submit_finding_without_being_forced(monkeypatch: pyte
 
     def reply(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
-        submit = {"type": "tool_use", "id": "toolu_1", "name": "submit_finding", "input": finding()}
+        # missing_data with no evidence, so there's no query to run again: this test has no database.
+        unsettled = finding(verdict="missing_data", evidence=[], missing="export_type on csv_exported")
+        submit = {"type": "tool_use", "id": "toolu_1", "name": "submit_finding", "input": unsettled}
         return httpx2.Response(
             200,
             json={
@@ -208,7 +217,7 @@ def test_claude_is_offered_submit_finding_without_being_forced(monkeypatch: pyte
 
     result = build_investigator(APP, model).run_sync(SIGNAL.prompt(), deps=NO_DATABASE)
 
-    assert result.output.verdict == "real"
+    assert result.output.verdict == "missing_data"
     [request] = sent
     body = json.loads(request.content)
     assert [tool["name"] for tool in body["tools"]] == ["query_events", "submit_finding"]

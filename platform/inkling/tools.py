@@ -63,10 +63,17 @@ async def query_events(ctx: RunContext[AnalystDeps], sql: str) -> str:
     Args:
         sql: One SELECT (or WITH ... SELECT) over analyst_events.
     """
+    columns, rows = await fetch_or_retry(ctx.deps, sql)
+    return format_rows(columns, rows, ctx.deps.limits)
+
+
+async def fetch_or_retry(deps: AnalystDeps, sql: str) -> tuple[list[str], list[tuple[Any, ...]]]:
+    """fetch_rows, with its errors sorted: ModelRetry for a mistake in the query, which the model can
+    fix, and DatabaseUnavailable for anything else."""
     try:
-        return await run_query(ctx.deps.db, sql, ctx.deps.limits)
+        return await fetch_rows(deps.db, sql, deps.limits)
     except asyncpg.QueryCanceledError as error:
-        timeout = ctx.deps.limits.timeout_ms / 1000
+        timeout = deps.limits.timeout_ms / 1000
         raise ModelRetry(
             f"The query ran for more than {timeout:g} seconds and was stopped. Narrow the time range, "
             "filter on name, or aggregate in fewer steps."
@@ -95,14 +102,22 @@ def _explain(error: asyncpg.PostgresError) -> str:
 
 
 async def run_query(db: asyncpg.Pool, sql: str, limits: QueryLimits) -> str:
-    """The query behind query_events: one statement, in a read-only transaction, with a time limit."""
+    """The query behind query_events, with its rows as a plain table."""
+    return format_rows(*await fetch_rows(db, sql, limits), limits)
+
+
+async def fetch_rows(
+    db: asyncpg.Pool, sql: str, limits: QueryLimits
+) -> tuple[list[str], list[tuple[Any, ...]]]:
+    """One statement, in a read-only transaction, with a time limit: its columns, and at most one row
+    more than the limit, so a caller can tell there were more."""
     async with db.acquire() as conn, conn.transaction(readonly=True):
         await conn.execute(f"SET LOCAL statement_timeout = {int(limits.timeout_ms)}")
         statement = await conn.prepare(sql)  # prepared, so a second statement is refused
         columns = [attribute.name for attribute in statement.get_attributes()]
         cursor = await statement.cursor()
         rows = await cursor.fetch(limits.rows + 1)
-    return format_rows(columns, [tuple(row.values()) for row in rows], limits)
+    return columns, [tuple(row.values()) for row in rows]
 
 
 def format_rows(columns: Sequence[str], rows: Sequence[Sequence[Any]], limits: QueryLimits) -> str:

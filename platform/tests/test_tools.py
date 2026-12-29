@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
@@ -27,38 +24,6 @@ from tests.conftest import Database
 
 pytestmark = pytest.mark.anyio
 LIMITS = QueryLimits()
-
-
-async def _insert(conn: asyncpg.Connection, app: str, name: str, **properties: object) -> None:
-    now = datetime(2026, 12, 28, 19, 30, tzinfo=UTC)
-    await conn.execute(
-        """
-        INSERT INTO events (app, event_id, name, source, user_id, session_id, target_type, target_id,
-                            page, "timestamp", sent_at, received_at, occurred_at, schema_version,
-                            context, properties)
-        VALUES ($1, $2, $3, 'server', 'sec_01', NULL, NULL, NULL, NULL, $4, $4, $4, $4, 1,
-                '{"sdk_version": "1.0.0"}', $5)
-        """,
-        app,
-        uuid.uuid4(),
-        name,
-        now,
-        json.dumps(properties),
-    )
-
-
-@pytest.fixture
-async def events(database: Database) -> AsyncIterator[None]:
-    """Three ssicsim events and one from another app, which ssicsim's analyst must never see."""
-    conn = await asyncpg.connect(database.admin_url)
-    await conn.execute("TRUNCATE events")
-    await _insert(conn, "ssicsim", "csv_exported", export_type="delegates", row_count=241)
-    await _insert(conn, "ssicsim", "csv_exported", export_type="financial", row_count=241)
-    await _insert(conn, "ssicsim", "login_succeeded", method="google")
-    await _insert(conn, "other", "secret_viewed", note="another app's data")
-    yield
-    await conn.execute("TRUNCATE events")
-    await conn.close()
 
 
 async def test_the_analyst_sees_only_its_own_apps_events(events: None, analyst_db: asyncpg.Pool) -> None:

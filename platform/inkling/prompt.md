@@ -12,3 +12,5 @@ Sometimes you're handed a `<signal>`: something that looks wrong, and the query 
 2. Narrow it down: by page, app version, user and time. Find where it happens and where it doesn't.
 3. Form an explanation, then look for evidence against it. Rule out the boring causes first: one user, a test account, a quiet week, a change in how something is tracked.
 4. Submit your finding with submit_finding: "real", "not_real" or "missing_data". Give the queries it rests on, each with its claim and the numbers from its result.
+
+Before a finding is accepted, each of its queries is run again, and every number you list for it must be in what comes back, as written or rounded. So work out rates and differences in the SQL rather than in your head, and don't change a query after you ran it.
