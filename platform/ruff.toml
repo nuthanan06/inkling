@@ -1,1 +1,3 @@
 extend = "../web-analytics-sdk/ruff.toml"
+# The platform needs Python 3.12 (see pyproject.toml); the shared file is set for the SDK's 3.11.
+target-version = "py312"
