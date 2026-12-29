@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from anthropic import AsyncAnthropic
 from pydantic_ai import Agent, Tool
-from pydantic_ai.models import Model
+from pydantic_ai.models import Model, infer_model
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.providers.anthropic import AnthropicProvider
+from pydantic_ai.settings import ModelSettings
 
 from inkling.tools import QUERY_RETRIES, AnalystDeps, query_events
 
@@ -34,6 +35,10 @@ SETTINGS = AnthropicModelSettings(
 )
 
 
+OTHER_SETTINGS = ModelSettings(max_tokens=16_000)
+"""For models other than Claude: the settings above are Claude's own, and another API would refuse them."""
+
+
 def claude(model_name: str = MODEL_NAME) -> AnthropicModel:
     """Claude, with credentials found the way the Anthropic SDK finds them.
 
@@ -43,13 +48,28 @@ def claude(model_name: str = MODEL_NAME) -> AnthropicModel:
     return AnthropicModel(model_name, provider=AnthropicProvider(anthropic_client=AsyncAnthropic()))
 
 
+def model_named(name: str | None) -> Model:
+    """A model from a Pydantic AI name such as `openai:gpt-6.3-astra`; Claude when there's none.
+
+    Claude, by any `anthropic:` name, gets the client above, so `ant auth login` works too. Others
+    need their extra installed (`uv sync --extra openai`) and their own key, e.g. OPENAI_API_KEY.
+    Raises pydantic_ai.exceptions.UserError for a name or provider it doesn't know.
+    """
+    if not name:
+        return claude()
+    if name.startswith("anthropic:"):
+        return claude(name.removeprefix("anthropic:"))
+    return infer_model(name)
+
+
 def build_analyst(context: str, model: Model | None = None) -> Agent[AnalystDeps, str]:
     """The analyst agent. `context` is the app's inkling.md. Tests pass a scripted model."""
+    chosen = model if model is not None else claude()
     return Agent(
-        model if model is not None else claude(),
+        chosen,
         name="analyst",
         deps_type=AnalystDeps,
         instructions=f"{INSTRUCTIONS}\n\n<app>\n{context.strip()}\n</app>",
-        model_settings=SETTINGS,
+        model_settings=SETTINGS if isinstance(chosen, AnthropicModel) else OTHER_SETTINGS,
         tools=[Tool(query_events, max_retries=QUERY_RETRIES)],
     )
