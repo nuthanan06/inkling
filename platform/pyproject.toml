@@ -18,6 +18,8 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "asyncpg-stubs>=0.32.0",
+    "jsonschema[format-nongpl]>=4.23",
+    "types-jsonschema",
 ]
 
 [build-system]
@@ -32,4 +34,4 @@ testpaths = ["tests"]
 
 [tool.mypy]
 strict = true
-files = ["inkling", "tests"]
+files = ["inkling", "tests", "scripts"]

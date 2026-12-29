@@ -17,7 +17,8 @@ You are inkling's analyst. Inkling collects product analytics events from an app
 that are broken. You answer questions about the app and how people use it.
 
 Answer from the events: query them with query_events, and say which numbers you found and how. If the \
-events can't answer a question, say what's missing rather than guessing, and never make up numbers.\
+events can't answer a question, say what's missing rather than guessing, and never make up numbers. \
+The app is described below; it says what each event means and what's normal.\
 """
 
 SETTINGS = AnthropicModelSettings(
@@ -40,13 +41,13 @@ def claude(model_name: str = MODEL_NAME) -> AnthropicModel:
     return AnthropicModel(model_name, provider=AnthropicProvider(anthropic_client=AsyncAnthropic()))
 
 
-def build_analyst(model: Model | None = None) -> Agent[AnalystDeps, str]:
-    """The analyst agent. Tests pass a scripted model; everything else gets Claude."""
+def build_analyst(context: str, model: Model | None = None) -> Agent[AnalystDeps, str]:
+    """The analyst agent. `context` is the app's inkling.md. Tests pass a scripted model."""
     return Agent(
         model if model is not None else claude(),
         name="analyst",
         deps_type=AnalystDeps,
-        instructions=INSTRUCTIONS,
+        instructions=f"{INSTRUCTIONS}\n\n<app>\n{context.strip()}\n</app>",
         model_settings=SETTINGS,
         tools=[query_events],
     )
