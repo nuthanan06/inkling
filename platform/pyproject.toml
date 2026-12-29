@@ -4,6 +4,7 @@ version = "0.0.0"
 description = "The inkling platform: agents that read the events in Postgres and explain what they find."
 requires-python = ">=3.12"
 dependencies = [
+    "asyncpg>=0.30",
     "pydantic-ai-slim[anthropic]>=2.85",
 ]
 
@@ -16,6 +17,7 @@ dev = [
     "httpx2>=2.18",  # the tests build Claude requests on a fake transport
     "ruff>=0.8",
     "mypy>=1.13",
+    "asyncpg-stubs>=0.32.0",
 ]
 
 [build-system]

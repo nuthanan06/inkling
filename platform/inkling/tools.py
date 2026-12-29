@@ -1,0 +1,94 @@
+"""The analyst's tools. For now, one: a read-only SQL query over the app's events."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Any
+
+import asyncpg
+from pydantic_ai import RunContext
+
+
+@dataclass(frozen=True)
+class QueryLimits:
+    rows: int = 200
+    """The most rows a query returns. The model is told when there were more."""
+    timeout_ms: int = 5_000
+    """How long one query may run."""
+    cell_chars: int = 300
+    """The longest a single value is shown, so one big context doesn't fill the reply."""
+
+
+@dataclass(frozen=True)
+class AnalystDeps:
+    db: asyncpg.Pool
+    """Connections as an analyst role, which can only read one app's events (see access.py)."""
+    limits: QueryLimits = field(default_factory=QueryLimits)
+
+
+async def query_events(ctx: RunContext[AnalystDeps], sql: str) -> str:
+    """Run one read-only PostgreSQL query and get the rows back as a table.
+
+    The app's events are in the view `analyst_events`, one row per event:
+
+    - `event_id` (uuid), `name` (text, object_action, e.g. `csv_exported`)
+    - `source`: `client` (the browser) or `server`
+    - `user_id` (text or null), `session_id` (uuid, null on server events)
+    - `target_type`, `target_id`: what was acted on, e.g. `delegate`, `d_104`
+    - `page` (text or null): the route, e.g. `/delegates`
+    - `occurred_at` (timestamptz): when it happened. Use this for time. `timestamp` is the sender's
+      clock and can be off; `sent_at` and `received_at` are when it was sent and stored.
+    - `schema_version` (integer), `context` (jsonb: sdk_version, app_version, viewport)
+    - `properties` (jsonb): the event's own fields, e.g. `properties->>'row_count'`
+
+    Only one statement per call, and only reads. A query that runs too long is stopped. At most 200
+    rows come back, so count, group or add a LIMIT rather than listing every event.
+
+    Args:
+        sql: One SELECT (or WITH ... SELECT) over analyst_events.
+    """
+    return await run_query(ctx.deps.db, sql, ctx.deps.limits)
+
+
+async def run_query(db: asyncpg.Pool, sql: str, limits: QueryLimits) -> str:
+    """The query behind query_events: one statement, in a read-only transaction, with a time limit."""
+    async with db.acquire() as conn, conn.transaction(readonly=True):
+        await conn.execute(f"SET LOCAL statement_timeout = {int(limits.timeout_ms)}")
+        statement = await conn.prepare(sql)  # prepared, so a second statement is refused
+        columns = [attribute.name for attribute in statement.get_attributes()]
+        cursor = await statement.cursor()
+        rows = await cursor.fetch(limits.rows + 1)
+    return format_rows(columns, [tuple(row.values()) for row in rows], limits)
+
+
+def format_rows(columns: Sequence[str], rows: Sequence[Sequence[Any]], limits: QueryLimits) -> str:
+    """Rows as a plain table, with a line saying how many there are."""
+    if not columns:
+        return "The statement ran. It returns no columns."
+    more = len(rows) > limits.rows
+    shown = rows[: limits.rows]
+    if more:
+        head = f"The first {limits.rows} rows; there are more. Count, group or add a LIMIT to see the rest."
+    else:
+        head = f"{len(shown)} row{'' if len(shown) == 1 else 's'}."
+    lines = [head, " | ".join(columns)]
+    lines += [" | ".join(_cell(value, limits.cell_chars) for value in row) for row in shown]
+    return "\n".join(lines)
+
+
+def _cell(value: Any, limit: int) -> str:
+    if value is None:
+        text = "null"
+    elif isinstance(value, datetime | date):
+        text = value.isoformat()
+    elif isinstance(value, str):
+        text = value
+    elif isinstance(value, bool | int | float):
+        text = json.dumps(value)
+    else:
+        text = str(value)
+    text = text.replace("\\", "\\\\").replace("\n", "\\n").replace("|", "\\|")
+    return text if len(text) <= limit else text[: limit - 1] + "…"

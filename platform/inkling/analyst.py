@@ -1,7 +1,4 @@
-"""The analyst: an agent that answers questions about an app and its users.
-
-This version has no tools, so it can only say what it would need to look at. The tools come next.
-"""
+"""The analyst: an agent that answers questions about an app and its users, from its events."""
 
 from __future__ import annotations
 
@@ -11,14 +8,16 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
+from inkling.tools import AnalystDeps, query_events
+
 MODEL_NAME = "claude-opus-5-5"
 
 INSTRUCTIONS = """\
 You are inkling's analyst. Inkling collects product analytics events from an app and looks for things \
 that are broken. You answer questions about the app and how people use it.
 
-You can't see any events yet. When an answer depends on data, say what you would need to look at to \
-answer it, and never make up numbers.\
+Answer from the events: query them with query_events, and say which numbers you found and how. If the \
+events can't answer a question, say what's missing rather than guessing, and never make up numbers.\
 """
 
 SETTINGS = AnthropicModelSettings(
@@ -41,11 +40,13 @@ def claude(model_name: str = MODEL_NAME) -> AnthropicModel:
     return AnthropicModel(model_name, provider=AnthropicProvider(anthropic_client=AsyncAnthropic()))
 
 
-def build_analyst(model: Model | None = None) -> Agent[None, str]:
+def build_analyst(model: Model | None = None) -> Agent[AnalystDeps, str]:
     """The analyst agent. Tests pass a scripted model; everything else gets Claude."""
     return Agent(
         model if model is not None else claude(),
         name="analyst",
+        deps_type=AnalystDeps,
         instructions=INSTRUCTIONS,
         model_settings=SETTINGS,
+        tools=[query_events],
     )
