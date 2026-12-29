@@ -8,6 +8,7 @@ import textwrap
 from typing import Any, TextIO
 
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -18,6 +19,14 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai.run import AgentRunResult
+from pydantic_ai.usage import UsageLimits
+
+from inkling.tools import DatabaseUnavailable
+
+MAX_STEPS = 20
+"""Model replies a run may take before it's stopped without an answer."""
+
+_OUTCOMES = {"retried": "needs another try", "failed": "failed", "denied": "was denied"}
 
 RESULT_LINES = 12
 """How much of a tool's result is printed. The model gets all of it."""
@@ -27,6 +36,7 @@ class Printer:
     def __init__(self, out: TextIO) -> None:
         self.out = out
         self.steps = 0
+        self.calls = 0  # every call, including those sent back to fix: Pydantic AI counts only successes
 
     def line(self, text: str = "", indent: int = 0) -> None:
         print(textwrap.indent(text, " " * indent) if text else "", file=self.out, flush=True)
@@ -46,6 +56,7 @@ class Printer:
                 self.line("says:", 2)
                 self.line(part.content.strip(), 4)
             elif isinstance(part, ToolCallPart):
+                self.calls += 1
                 self.line(f"calls {part.tool_name}:", 2)
                 self.line(_arguments(part), 4)
 
@@ -53,35 +64,64 @@ class Printer:
         """What goes back to the model: each tool's result, or an error it's asked to fix."""
         for part in request.parts:
             if isinstance(part, ToolReturnPart):
-                self.line(f"{part.tool_name} returned:", 2)
-                self.line(_shorten(part.model_response_str()), 4)
+                # A tool that raised ModelRetry comes back as a return whose outcome is "retried".
+                said = "returned" if part.outcome == "success" else _OUTCOMES.get(part.outcome, part.outcome)
+                self.line(f"{part.tool_name} {said}:", 2)
+                text = part.content if isinstance(part.content, str) else part.model_response_str()
+                self.line(_shorten(text), 4)
             elif isinstance(part, RetryPromptPart):
                 self.line(f"{part.tool_name or 'the model'} needs another try:", 2)
                 self.line(_shorten(part.model_response()), 4)
+
+    def stopped(self, why: str) -> None:
+        self.line(f"── Stopped after {self.steps} step{'' if self.steps == 1 else 's'}, without an answer")
+        self.line(why, 2)
 
     def finish(self, result: AgentRunResult[Any]) -> None:
         usage = result.usage
         self.line(f"── Answer, after {self.steps} step{'' if self.steps == 1 else 's'}")
         self.line(str(result.output).strip(), 2)
         self.line(
-            f"── {usage.requests} request{'' if usage.requests == 1 else 's'}, {usage.tool_calls} tool "
-            f"call{'' if usage.tool_calls == 1 else 's'}, {usage.input_tokens:,} tokens in, "
+            f"── {usage.requests} request{'' if usage.requests == 1 else 's'}, {self.calls} tool "
+            f"call{'' if self.calls == 1 else 's'}, {usage.input_tokens:,} tokens in, "
             f"{usage.output_tokens:,} out"
         )
 
 
 async def run[DepsT, OutputT](
-    agent: Agent[DepsT, OutputT], question: str, deps: DepsT, *, out: TextIO | None = None
-) -> AgentRunResult[OutputT]:
-    """Run `agent` on `question`, printing each step to `out` (standard output) as it happens."""
+    agent: Agent[DepsT, OutputT],
+    question: str,
+    deps: DepsT,
+    *,
+    max_steps: int = MAX_STEPS,
+    out: TextIO | None = None,
+) -> AgentRunResult[OutputT] | None:
+    """Run `agent` on `question`, printing each step to `out` (standard output) as it happens.
+
+    Returns None when the run stops without an answer: it reached `max_steps`, a tool kept failing
+    after the model's tries to fix it, or the database is down. What happened is printed.
+    """
     printer = Printer(out if out is not None else sys.stdout)
     printer.line(f"── Question\n  {question}")
-    async with agent.iter(question, deps=deps) as agent_run:
-        async for node in agent_run:
-            if Agent.is_call_tools_node(node):
-                printer.response(node.model_response)
-            elif Agent.is_model_request_node(node):
-                printer.results(node.request)
+    # A step is one model reply. Each may call several tools at once, so tool calls get more room.
+    limits = UsageLimits(request_limit=max_steps, tool_calls_limit=3 * max_steps)
+    try:
+        async with agent.iter(question, deps=deps, usage_limits=limits) as agent_run:
+            async for node in agent_run:
+                if Agent.is_call_tools_node(node):
+                    printer.response(node.model_response)
+                elif Agent.is_model_request_node(node):
+                    printer.results(node.request)
+    except UsageLimitExceeded:
+        printer.stopped(f"It reached the limit of {max_steps} steps, or {3 * max_steps} tool calls.")
+        return None
+    except DatabaseUnavailable as error:
+        printer.stopped(f"The database failed, which no change to the query can fix: {error}")
+        return None
+    except UnexpectedModelBehavior as error:
+        # Raised when a tool still fails after its retries, among other things the model got wrong.
+        printer.stopped(str(error).split(". Consider")[0] + ".")
+        return None
     result = agent_run.result
     assert result is not None, "the run ended without a result"
     printer.finish(result)

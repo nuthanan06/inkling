@@ -9,7 +9,20 @@ from datetime import date, datetime
 from typing import Any
 
 import asyncpg
-from pydantic_ai import RunContext
+from pydantic_ai import ModelRetry, RunContext
+
+QUERY_RETRIES = 3
+"""Failed queries in a row the model may try to fix, before the run stops."""
+
+# SQLSTATE classes of errors in the query itself, which the model can fix by changing it: bad data
+# or casts (22), syntax, unknown names or no access (42), writing in a read-only transaction (25),
+# something Postgres doesn't support (0A), a query too complex (54) and a subquery returning more
+# than one row (21). Anything else, like a lost connection, is the database's trouble, not the query's.
+_THE_QUERYS_FAULT = ("21", "22", "25", "42", "0A", "54")
+
+
+class DatabaseUnavailable(Exception):
+    """The database failed in a way no change to the query can fix. It stops the run."""
 
 
 @dataclass(frozen=True)
@@ -50,7 +63,35 @@ async def query_events(ctx: RunContext[AnalystDeps], sql: str) -> str:
     Args:
         sql: One SELECT (or WITH ... SELECT) over analyst_events.
     """
-    return await run_query(ctx.deps.db, sql, ctx.deps.limits)
+    try:
+        return await run_query(ctx.deps.db, sql, ctx.deps.limits)
+    except asyncpg.QueryCanceledError as error:
+        timeout = ctx.deps.limits.timeout_ms / 1000
+        raise ModelRetry(
+            f"The query ran for more than {timeout:g} seconds and was stopped. Narrow the time range, "
+            "filter on name, or aggregate in fewer steps."
+        ) from error
+    except asyncpg.PostgresError as error:
+        if not (error.sqlstate or "").startswith(_THE_QUERYS_FAULT):
+            raise DatabaseUnavailable(f"{type(error).__name__}: {error}") from error
+        raise ModelRetry(_explain(error)) from error
+    except (OSError, asyncpg.InterfaceError) as error:
+        raise DatabaseUnavailable(f"{type(error).__name__}: {error}") from error
+
+
+def _explain(error: asyncpg.PostgresError) -> str:
+    """Postgres's own message, with its detail and hint, and a pointer for the usual mistakes."""
+    parts = [f"Postgres refused the query: {error}"]
+    for extra in (getattr(error, "detail", None), getattr(error, "hint", None)):
+        if extra:
+            parts.append(str(extra))
+    if isinstance(error, asyncpg.InsufficientPrivilegeError):
+        parts.append("Only the view analyst_events can be read.")
+    elif isinstance(error, asyncpg.ReadOnlySQLTransactionError):
+        parts.append("Only reads are allowed.")
+    elif error.sqlstate == "42601" and "multiple commands" in str(error):
+        parts.append("Send one statement per call.")
+    return " ".join(parts)
 
 
 async def run_query(db: asyncpg.Pool, sql: str, limits: QueryLimits) -> str:
