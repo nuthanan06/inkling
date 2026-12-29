@@ -28,8 +28,8 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     ask.add_argument(
         "--context",
         type=Path,
-        default=Path("inkling.md"),
-        help="The app's description: its goals, flows and what's normal (default: ./inkling.md).",
+        default=Path("apps/ssicsim.md"),
+        help="The app's file: its goals, flows, events and what's normal (default: %(default)s).",
     )
     ask.add_argument(
         "--model",
@@ -79,7 +79,7 @@ async def _ask(question: str, context_path: Path, max_steps: int, model: Model) 
     try:
         context = context_path.read_text()
     except OSError as error:
-        print(f"Can't read the app's context at {context_path}: {error.strerror}.", file=sys.stderr)
+        print(f"Can't read the app's file at {context_path}: {error.strerror}.", file=sys.stderr)
         return 2
     try:
         pool = await asyncpg.create_pool(url, min_size=1, max_size=2)

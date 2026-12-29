@@ -1,6 +1,6 @@
 """Two weeks of normal SSICSIM admin portal use, sent to a collector like the SDKs would send it.
 
-Every event and number follows inkling.md's "What's normal", so the analyst has real events to answer
+Every event and number follows apps/ssicsim.md's "What's normal", so the analyst has real events to answer
 questions about. Nothing in it is broken on purpose: planted problems come with the evals.
 
     uv run python scripts/seed_portal_events.py --write-key wk_local --endpoint http://localhost:8787
