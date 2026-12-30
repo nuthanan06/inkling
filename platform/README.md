@@ -5,20 +5,42 @@ The agents that read an app's events and explain what they find. The plan has fi
 | File | What it is |
 | --- | --- |
 | `inkling/analyst.py` | The analyst agent: its instructions, its model and the request settings |
-| `inkling/__main__.py` | The command line, `inkling ask "…"` |
+| `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
+| `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
+| `inkling/__main__.py` | The command line: `inkling ask` and `inkling setup-analyst` |
 
 ## Asking a question
 
-```sh
-cd platform
-uv run inkling ask "Which pages do people leave from most?"
-```
+You need the collector's Postgres, with some events in it, for example from the SDK's example app.
 
-The analyst has no tools yet, so for now it says what it would need to look at rather than answering from data.
+```sh
+# 1. The collector, storing events for the app ssicsim
+cd collector
+DATABASE_URL=postgresql://localhost/inkling WRITE_KEYS=wk_local=ssicsim PORT=8787 uv run python -m collector
+
+# 2. A role that can read only ssicsim's events, made as a user that owns the events table
+cd platform
+DATABASE_URL=postgresql://localhost/inkling uv run inkling setup-analyst --app ssicsim --role inkling_analyst_ssicsim
+
+# 3. Ask, as that role
+export ANALYST_DATABASE_URL=postgresql://inkling_analyst_ssicsim@localhost/inkling
+uv run inkling ask "Which pages get the most views?"
+```
 
 Claude is reached with the Anthropic SDK's own credentials: a sign-in from Anthropic's CLI (`ant auth login`), or `ANTHROPIC_API_KEY`.
 
-### Request settings
+## What the analyst can and can't do with the database
+
+The model writes its own SQL, so the limits are in the database, not the prompt:
+
+- **One app.** The analyst connects as a role made by `setup-analyst`, which can read the view `analyst_events` and nothing else: not `events`, not other tables. The view keeps only the rows of the app that `analyst_access` names for the role running the query (`current_user`), and the role can't switch to another. It's a `security_barrier` view, so a function in the model's own `WHERE` never sees another app's rows.
+- **Reads only.** Every query runs in a read-only transaction, and the role's sessions default to read-only too.
+- **One statement.** Queries are prepared, so `SELECT 1; DROP …` is refused.
+- **5 seconds, 200 rows.** A query that runs longer is stopped. Past 200 rows the rest are left out, and the model is told there were more.
+
+The role has no password, which is enough on a database that trusts local connections. Elsewhere, give it one with `ALTER ROLE … PASSWORD`.
+
+## Request settings
 
 - **Effort `high`.** Claude Opus 5.5 defaults to `medium`, and working out what the data says is worth more thought.
 - **Refusal fallbacks.** If Claude refuses a request, the API answers it with another model, chosen for that kind of refusal (`fallbacks: "default"`). Pydantic AI has no setting for this, so it goes in `extra_body`.
@@ -27,8 +49,10 @@ Claude is reached with the Anthropic SDK's own credentials: a sign-in from Anthr
 ## Tests
 
 ```sh
-uv run pytest
+TEST_DATABASE_URL=postgresql://localhost/postgres uv run pytest
 ```
+
+The database tests make a database of their own with the collector's real migrations and two analyst roles, and drop all of it after. Without `TEST_DATABASE_URL` they're skipped (CI requires it).
 
 The tests use Pydantic AI's scripted models (`TestModel`, `FunctionModel`), and `tests/conftest.py` blocks real model requests, so they never call Claude or cost anything. One test builds a real Claude request on a fake transport, to check what would be sent.
 
