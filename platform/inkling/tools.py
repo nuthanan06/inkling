@@ -50,7 +50,11 @@ async def query_events(ctx: RunContext[AnalystDeps], sql: str) -> str:
     Args:
         sql: One SELECT (or WITH ... SELECT) over analyst_events.
     """
-    return await run_query(ctx.deps.db, sql, ctx.deps.limits)
+    try:
+        return await run_query(ctx.deps.db, sql, ctx.deps.limits)
+    except asyncpg.PostgresError as error:
+        # A typo or a timeout, usually: the model reads the message and can send a better query.
+        return f"The query failed: {error}"
 
 
 async def run_query(db: asyncpg.Pool, sql: str, limits: QueryLimits) -> str:

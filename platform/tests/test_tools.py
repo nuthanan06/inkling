@@ -10,9 +10,19 @@ from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from inkling.access import setup_analyst
-from inkling.tools import QueryLimits, format_rows, run_query
+from inkling.analyst import build_analyst
+from inkling.tools import AnalystDeps, QueryLimits, format_rows, run_query
 from tests.conftest import Database
 
 pytestmark = pytest.mark.anyio
@@ -129,6 +139,23 @@ async def test_setting_up_again_is_safe(database: Database) -> None:
         await conn.close()
 
 
+async def test_setup_leaves_a_role_it_didnt_make_alone(database: Database) -> None:
+    role = f"{urlsplit(database.analyst_url).username}_collector"
+    conn = await asyncpg.connect(database.admin_url)
+    try:
+        await conn.execute(f'CREATE ROLE "{role}" LOGIN')
+        with pytest.raises(ValueError, match="already exists"):
+            await setup_analyst(conn, app="ssicsim", role=role)
+
+        assert await conn.fetchval("SELECT rolconfig FROM pg_roles WHERE rolname = $1", role) is None
+        assert not await conn.fetchval("SELECT true FROM analyst_access WHERE role = $1", role)
+        assert not await conn.fetchval("SELECT has_table_privilege($1, 'analyst_events', 'SELECT')", role)
+    finally:
+        await conn.execute(f'DROP OWNED BY "{role}"')
+        await conn.execute(f'DROP ROLE "{role}"')
+        await conn.close()
+
+
 @pytest.mark.parametrize(
     ("app", "role"),
     [("ssicsim", 'x"; DROP TABLE events; --'), ("ssicsim", "1role"), ("Bad App", "analyst")],
@@ -153,3 +180,29 @@ def test_values_are_shown_plainly_and_kept_short() -> None:
 
 def test_a_statement_with_no_columns_says_so() -> None:
     assert format_rows([], [], LIMITS) == "The statement ran. It returns no columns."
+
+
+@pytest.mark.parametrize(
+    ("sql", "message"),
+    [
+        ("SELECT nope FROM analyst_events", 'column "nope" does not exist'),
+        ("SELEKT 1", 'syntax error at or near "SELEKT"'),
+        ("SELECT pg_sleep(5)", "canceling statement due to statement timeout"),
+    ],
+    ids=["unknown-column", "syntax", "timeout"],
+)
+async def test_a_failed_query_goes_back_to_the_model(
+    analyst_db: asyncpg.Pool, sql: str, message: str
+) -> None:
+    def query_then_repeat(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        last = messages[-1]
+        assert isinstance(last, ModelRequest)
+        for part in last.parts:
+            if isinstance(part, ToolReturnPart):
+                return ModelResponse(parts=[TextPart(str(part.content))])
+        return ModelResponse(parts=[ToolCallPart("query_events", {"sql": sql})])
+
+    deps = AnalystDeps(db=analyst_db, limits=QueryLimits(timeout_ms=200))
+    result = await build_analyst(FunctionModel(query_then_repeat)).run("?", deps=deps)
+
+    assert result.output.startswith(f"The query failed: {message}")
