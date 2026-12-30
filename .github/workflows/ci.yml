@@ -100,6 +100,20 @@ jobs:
       - run: uv run --locked mypy
       - run: uv run --locked pytest
 
+  platform:
+    # The agents. Their tests use scripted models, so CI never calls Claude.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked ruff check .
+      - run: uv run --locked mypy
+      - run: uv run --locked pytest
+
   docker:
     # The collector's image: it builds, stores a batch in Postgres, and stops cleanly.
     runs-on: ubuntu-latest
