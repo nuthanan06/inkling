@@ -13,7 +13,7 @@ EVAL_DATABASE_URL=postgresql://localhost/postgres uv run python -m evals.run --r
 3. **One run of each case on Opus**, the default model: `--runs 1`. Do this when you're happy with the prompt.
 4. **The full set** (`--runs 5`, 20 runs), when you need a score you can trust. One run each is too few to tell a better prompt from luck.
 
-`--max-cost 2` starts no more runs once $2 is spent. The run in progress still finishes, so it can end a little over.
+`--max-cost 2` starts no more runs once $2 is spent. The run in progress still finishes, so it can end a little over. It refuses a model whose price Pydantic AI doesn't know.
 
 Each run's line says what it cost, by Pydantic AI's price list, and how many of its tokens came from the cache. After the first step or two, that should be most of them.
 
@@ -39,8 +39,10 @@ Every case starts from the same fortnight of portal use:
 ## Grading
 
 - **A run is right** when its verdict is the case's, and, for a real bug, when the finding names the bug's file. It may name others too.
-- **A run that stops without a finding is wrong.**
-- **A case passes** with at least 4 of 5 runs right, the design doc's bar. The exit code is 0 only if every case passes.
+- **A run that stops without a finding is wrong**, such as one that used up its steps.
+- **An outage isn't scored.** If the model's API or the database fails, as with a bad key, the run is marked `ERROR` and the evals stop there.
+- **A case passes** with at least 4 of 5 runs right, the design doc's bar. A case that was cut short passes or fails only if its runs already settle it. Otherwise it says `not finished` or `not run`.
+- **The exit code** is 0 if every case passed, 1 if one failed, 2 for a usage mistake, and 3 if none failed but some didn't finish.
 
 Each run's finding, transcript and token counts are saved in `evals/results/` (not committed) as soon as it ends, so stopping early keeps the runs you've paid for.
 
