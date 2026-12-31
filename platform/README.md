@@ -11,7 +11,7 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/__main__.py` | The command line: `inkling ask` and `inkling setup-analyst` |
 | `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
 | `inkling/prompt.md` | The analyst's own instructions |
-| `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events and what's normal. For now, the SSICSIM admin portal |
+| `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events, what's normal and its targets. For now, the SSICSIM admin portal |
 | `scripts/seed_portal_events.py` | Two weeks of normal portal use, sent through a collector |
 
 ## Asking a question
