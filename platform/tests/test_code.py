@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -12,6 +15,7 @@ from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from inkling import code as code_tools
 from inkling import harness
 from inkling.__main__ import main
 from inkling.analyst import build_analyst, build_investigator
@@ -92,6 +96,31 @@ async def test_search_says_when_there_are_more_matches_than_it_shows(code: Path)
 async def test_a_bad_pattern_goes_back_to_the_model(code: Path) -> None:
     with pytest.raises(ModelRetry, match="isn't a valid regular expression"):
         await search_code(context(code), "track(")
+
+
+async def test_a_slow_pattern_is_stopped_without_freezing_the_program(
+    code: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each line alone takes far longer than the limit, and there are many: the limit is for them all.
+    (code / "src" / "slow.ts").write_text(("a" * 60 + "!\n") * 20)
+    monkeypatch.setattr(code_tools, "LIMITS", dataclasses.replace(code_tools.LIMITS, search_seconds=0.5))
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.02)
+            ticks += 1
+
+    ticking = asyncio.create_task(tick())
+    started = time.monotonic()
+    with pytest.raises(ModelRetry, match=r"ran for more than 0\.5 seconds"):
+        await search_code(context(code), "(a|aa)+$")
+    took = time.monotonic() - started
+    ticking.cancel()
+
+    assert took < 3
+    assert ticks >= 5  # the rest of the program kept running
 
 
 async def test_read_file_shows_numbered_lines(code: Path) -> None:

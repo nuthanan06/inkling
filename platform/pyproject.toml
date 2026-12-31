@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "asyncpg>=0.30",
     "pydantic-ai-slim[anthropic]>=2.85",
+    "regex>=2025.7",  # unlike re, a search can be given a time limit
 ]
 
 [project.optional-dependencies]
@@ -25,6 +26,7 @@ dev = [
     "asyncpg-stubs>=0.32.0",
     "jsonschema[format-nongpl]>=4.23",
     "types-jsonschema",
+    "types-regex",
 ]
 
 [build-system]
