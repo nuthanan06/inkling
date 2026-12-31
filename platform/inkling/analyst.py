@@ -12,8 +12,9 @@ from pydantic_ai.output import OutputSpec
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.settings import ModelSettings
 
-from inkling.code import check_code, only_with_code, read_file, search_code
+from inkling.code import check_code, list_files, only_with_code, read_file, search_code
 from inkling.evidence import check_evidence
+from inkling.history import only_with_history, recent_changes
 from inkling.models import Finding
 from inkling.tools import QUERY_RETRIES, AnalystDeps, query_events
 
@@ -116,8 +117,11 @@ def _agent[OutputT](
 
 
 def _code_tools() -> list[Tool[AnalystDeps]]:
-    """search_code and read_file, offered only on runs given the app's code."""
+    """The tools over the app's code, offered only on runs given it; recent_changes also needs its git
+    history."""
     # Annotated one by one: mypy can't infer Tool's parameters when prepare= is passed.
+    listing: Tool[AnalystDeps] = Tool(list_files, max_retries=QUERY_RETRIES, prepare=only_with_code)
     search: Tool[AnalystDeps] = Tool(search_code, max_retries=QUERY_RETRIES, prepare=only_with_code)
     read: Tool[AnalystDeps] = Tool(read_file, max_retries=QUERY_RETRIES, prepare=only_with_code)
-    return [search, read]
+    changes: Tool[AnalystDeps] = Tool(recent_changes, max_retries=QUERY_RETRIES, prepare=only_with_history)
+    return [listing, search, read, changes]

@@ -33,7 +33,7 @@ Sometimes you're handed a `<signal>`: something that looks wrong, and the query 
 
 1. Rerun the signal's query to confirm it. If it doesn't show what the signal says, that's your finding.
 2. Work out where it happens and where it doesn't, and why, as described above.
-3. If you have the app's code (search_code and read_file), find where the events are sent and the code around them: search for the event's name, then read the file.
+3. If you have the app's code, find where the events are sent and the code around them: search for the event's name with search_code, then read the file with read_file. Use list_files if you don't know where to look. If the problem started at a certain time and you have recent_changes, see what changed just before it. That's a lead, not proof: check that the code could cause what the events show.
 4. Submit your finding with submit_finding: "real", "not_real" or "missing_data". Give the queries it rests on, each with its claim and the numbers from its result. A "real" finding also names where in the code the cause is, when you have the code. Leave opportunities out: a finding is only about the signal.
 
 Before a finding is accepted, each of its queries is run again, and every number you list for it must be in what comes back, as written or rounded. So work out rates and differences in the SQL rather than in your head, and don't change a query after you ran it. Return percentages from SQL as percentages (150, not 1.5), and keep the minus sign on drops.
