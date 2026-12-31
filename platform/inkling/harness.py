@@ -18,6 +18,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
+from pydantic_ai.output import is_output_tool_part
 from pydantic_ai.run import AgentRunResult
 from pydantic_ai.usage import UsageLimits
 
@@ -48,6 +49,7 @@ class Printer:
         self.line(f"── Step {self.steps} · {usage.input_tokens:,} tokens in, {usage.output_tokens:,} out")
         # A reply with no tool calls is the answer, which finish() prints, so its text isn't shown twice.
         answering = not any(isinstance(part, ToolCallPart) for part in response.parts)
+
         for part in response.parts:
             if isinstance(part, ThinkingPart) and part.content.strip():
                 self.line("thinks:", 2)
@@ -55,6 +57,9 @@ class Printer:
             elif isinstance(part, TextPart) and part.content.strip() and not answering:
                 self.line("says:", 2)
                 self.line(part.content.strip(), 4)
+            elif isinstance(part, ToolCallPart) and is_output_tool_part(part):
+                # The answer, as a tool call. finish() prints it once it's accepted.
+                self.line(f"calls {part.tool_name}", 2)
             elif isinstance(part, ToolCallPart):
                 self.calls += 1
                 self.line(f"calls {part.tool_name}:", 2)
@@ -63,12 +68,13 @@ class Printer:
     def results(self, request: ModelRequest) -> None:
         """What goes back to the model: each tool's result, or an error it's asked to fix."""
         for part in request.parts:
+            if is_output_tool_part(part) and isinstance(part, ToolReturnPart) and part.outcome == "success":
+                continue  # "Final result processed.": the run is over, and finish() prints the answer
             if isinstance(part, ToolReturnPart):
                 # A tool that raised ModelRetry comes back as a return whose outcome is "retried".
                 said = "returned" if part.outcome == "success" else _OUTCOMES.get(part.outcome, part.outcome)
                 self.line(f"{part.tool_name} {said}:", 2)
-                text = part.content if isinstance(part.content, str) else part.model_response_str()
-                self.line(_shorten(text), 4)
+                self.line(_shorten(_content(part)), 4)
             elif isinstance(part, RetryPromptPart):
                 self.line(f"{part.tool_name or 'the model'} needs another try:", 2)
                 self.line(_shorten(part.model_response()), 4)
@@ -79,7 +85,8 @@ class Printer:
 
     def finish(self, result: AgentRunResult[Any]) -> None:
         usage = result.usage
-        self.line(f"── Answer, after {self.steps} step{'' if self.steps == 1 else 's'}")
+        what = "Answer" if isinstance(result.output, str) else type(result.output).__name__
+        self.line(f"── {what}, after {self.steps} step{'' if self.steps == 1 else 's'}")
         self.line(str(result.output).strip(), 2)
         self.line(
             f"── {usage.requests} request{'' if usage.requests == 1 else 's'}, {self.calls} tool "
@@ -95,6 +102,7 @@ async def run[DepsT, OutputT](
     *,
     max_steps: int = MAX_STEPS,
     out: TextIO | None = None,
+    heading: str = "Question",
 ) -> AgentRunResult[OutputT] | None:
     """Run `agent` on `question`, printing each step to `out` (standard output) as it happens.
 
@@ -102,7 +110,8 @@ async def run[DepsT, OutputT](
     after the model's tries to fix it, or the database or the model's API failed. What happened is printed.
     """
     printer = Printer(out if out is not None else sys.stdout)
-    printer.line(f"── Question\n  {question}")
+    printer.line(f"── {heading}")
+    printer.line(question.strip(), 2)
     # A step is one model reply. Each may call several tools at once, so tool calls get more room.
     limits = UsageLimits(request_limit=max_steps, tool_calls_limit=3 * max_steps)
     try:
@@ -137,6 +146,18 @@ def _arguments(call: ToolCallPart) -> str:
     if set(args) == {"sql"}:
         return str(args["sql"]).strip()
     return call.args_as_json_str()
+
+
+def _content(part: ToolReturnPart) -> str:
+    """What a tool sent back, as text. Validation errors, such as a finding that doesn't fit, come back
+    as a list of errors that each repeat the whole input; only where each is and what's wrong is shown."""
+    if isinstance(part.content, str):
+        return part.content
+    if isinstance(part.content, list) and all(isinstance(e, dict) and "msg" in e for e in part.content):
+        return "\n".join(
+            f"{'.'.join(map(str, e.get('loc') or ())) or 'the finding'}: {e['msg']}" for e in part.content
+        )
+    return part.model_response_str()
 
 
 def _shorten(text: str) -> str:
