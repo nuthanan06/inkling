@@ -35,4 +35,4 @@ Sometimes you're handed a `<signal>`: something that looks wrong, and the query 
 2. Work out where it happens and where it doesn't, and why, as described above.
 3. Submit your finding with submit_finding: "real", "not_real" or "missing_data". Give the queries it rests on, each with its claim and the numbers from its result. Leave opportunities out: a finding is only about the signal.
 
-Before a finding is accepted, each of its queries is run again, and every number you list for it must be in what comes back, as written or rounded. So work out rates and differences in the SQL rather than in your head, and don't change a query after you ran it.
+Before a finding is accepted, each of its queries is run again, and every number you list for it must be in what comes back, as written or rounded. So work out rates and differences in the SQL rather than in your head, and don't change a query after you ran it. Return percentages from SQL as percentages (150, not 1.5), and keep the minus sign on drops.

@@ -38,10 +38,11 @@ class Evidence(BaseModel):
     claim: str = Field(min_length=1, description="What the query shows, in a sentence, with its numbers.")
     sql: str = Field(min_length=1, description="The query, exactly as you ran it with query_events.")
     numbers: list[float] = Field(
-        default_factory=list,
+        min_length=1,
         description=(
             "Every number in the claim that comes from this query's result, as the result shows it. "
-            "Work out rates and differences in the SQL, so the result has them."
+            "Work out rates and differences in the SQL, so the result has them. "
+            "To show there are none of something, count it, so the result is 0."
         ),
     )
 
