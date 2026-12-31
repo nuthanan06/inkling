@@ -44,7 +44,7 @@ def test_every_event_is_valid_for_the_contract() -> None:
 def test_the_events_are_the_ones_the_app_file_lists() -> None:
     listed = set(
         re.findall(
-            r"^\| `([a-z_]+)` \| (?:browser|server) \|", (ROOT / "apps" / "ssicsim.md").read_text(), re.M
+            r"^\| `([a-z_]+)` \| (?:client|server) \|", (ROOT / "apps" / "ssicsim.md").read_text(), re.M
         )
     )
 

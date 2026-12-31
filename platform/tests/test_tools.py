@@ -104,6 +104,23 @@ async def test_setting_up_again_is_safe(database: Database) -> None:
         await conn.close()
 
 
+async def test_setup_leaves_a_role_it_didnt_make_alone(database: Database) -> None:
+    role = f"{urlsplit(database.analyst_url).username}_collector"
+    conn = await asyncpg.connect(database.admin_url)
+    try:
+        await conn.execute(f'CREATE ROLE "{role}" LOGIN')
+        with pytest.raises(ValueError, match="already exists"):
+            await setup_analyst(conn, app="ssicsim", role=role)
+
+        assert await conn.fetchval("SELECT rolconfig FROM pg_roles WHERE rolname = $1", role) is None
+        assert not await conn.fetchval("SELECT true FROM analyst_access WHERE role = $1", role)
+        assert not await conn.fetchval("SELECT has_table_privilege($1, 'analyst_events', 'SELECT')", role)
+    finally:
+        await conn.execute(f'DROP OWNED BY "{role}"')
+        await conn.execute(f'DROP ROLE "{role}"')
+        await conn.close()
+
+
 @pytest.mark.parametrize(
     ("app", "role"),
     [("ssicsim", 'x"; DROP TABLE events; --'), ("ssicsim", "1role"), ("Bad App", "analyst")],
