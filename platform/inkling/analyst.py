@@ -35,6 +35,10 @@ SETTINGS = AnthropicModelSettings(
     # A readable summary of the model's reasoning, so the harness can print it. It's empty by default.
     anthropic_thinking_display="summarized",
     max_tokens=16_000,
+    # Each step resends everything before it, so most of a run's input is repeats: cached, they cost a
+    # fraction of the price. The second breakpoint lets the next run reuse the tools and instructions.
+    anthropic_cache=True,
+    anthropic_cache_instructions=True,
     # If a request is refused, the API answers it with another model instead, picked for that kind of
     # refusal. Pydantic AI has no setting for this, so it goes into the request body.
     anthropic_betas=["server-side-fallback-2026-07-01"],

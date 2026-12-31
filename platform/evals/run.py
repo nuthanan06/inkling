@@ -20,7 +20,7 @@ import json
 import math
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +29,7 @@ from typing import Any
 import asyncpg
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.models import Model
+from pydantic_ai.usage import RunUsage
 
 from evals.cases import APP_FILE, CASES, CODE, Case
 from evals.database import case_database
@@ -52,7 +53,11 @@ class Run:
     verdict: str | None
     steps: int
     input_tokens: int
+    """All of them, those read from the cache included."""
+    cached_tokens: int
     output_tokens: int
+    cost: float | None
+    """In US dollars, by Pydantic AI's price list; None for a model that isn't on it."""
     finding: dict[str, Any] | None
     transcript: str
 
@@ -69,9 +74,12 @@ def grade(case: Case, finding: Finding | None) -> tuple[bool, str]:
     return True, "right"
 
 
-async def run_case(case: Case, *, runs: int, model: Model, admin_url: str, out: Any) -> list[Run]:
+async def run_case(
+    case: Case, *, runs: int, model: Model, admin_url: str, done: Callable[[Run], bool], out: Any
+) -> None:
+    """Run one case up to `runs` times, handing each run to `done` as soon as it's graded. `done` says
+    whether to go on."""
     app = APP_FILE.read_text()
-    results = []
     async with case_database(admin_url, case.events()) as analyst_url:
         pool = await asyncpg.create_pool(analyst_url, min_size=1, max_size=2)
         try:
@@ -79,12 +87,18 @@ async def run_case(case: Case, *, runs: int, model: Model, admin_url: str, out: 
                 transcript = io.StringIO()
                 agent = build_investigator(app, model)
                 deps = AnalystDeps(db=pool, code=CODE)
+                usage = RunUsage()
                 result = await harness.run(
-                    agent, case.signal.prompt(), deps, max_steps=STEPS, out=transcript, heading="Signal"
+                    agent,
+                    case.signal.prompt(),
+                    deps,
+                    max_steps=STEPS,
+                    usage=usage,
+                    out=transcript,
+                    heading="Signal",
                 )
                 finding = result.output if result is not None else None
                 right, why = grade(case, finding)
-                usage = result.usage if result is not None else None
                 run = Run(
                     case=case.name,
                     run=number,
@@ -92,21 +106,28 @@ async def run_case(case: Case, *, runs: int, model: Model, admin_url: str, out: 
                     why=why,
                     verdict=finding.verdict if finding else None,
                     steps=transcript.getvalue().count("── Step "),
-                    input_tokens=usage.input_tokens if usage else 0,
-                    output_tokens=usage.output_tokens if usage else 0,
+                    input_tokens=usage.input_tokens,
+                    cached_tokens=usage.cache_read_tokens,
+                    output_tokens=usage.output_tokens,
+                    cost=float(usage.cost) if usage.cost is not None else None,
                     finding=finding.model_dump() if finding else None,
                     transcript=transcript.getvalue(),
                 )
-                results.append(run)
                 print(
                     f"  {case.name:<8} run {number}/{runs}  {'right' if right else 'WRONG'}: {why}  "
-                    f"({run.steps} steps, {run.input_tokens:,} tokens in, {run.output_tokens:,} out)",
+                    f"({run.steps} steps, {run.input_tokens:,} tokens in, "
+                    f"{run.cached_tokens:,} of them cached, {run.output_tokens:,} out, {_dollars(run.cost)})",
                     file=out,
                     flush=True,
                 )
+                if not done(run):
+                    return
         finally:
             await pool.close()
-    return results
+
+
+def _dollars(cost: float | None) -> str:
+    return "cost unknown" if cost is None else f"${cost:.2f}" if cost >= 0.1 else f"${cost:.4f}"
 
 
 def summary(cases: Sequence[Case], results: Sequence[Run], runs: int) -> tuple[str, bool]:
@@ -133,7 +154,14 @@ def _counts(values: Any) -> dict[str, int]:
 
 
 async def evaluate(
-    cases: Sequence[Case], *, runs: int, model: Model, admin_url: str, results_dir: Path, out: Any
+    cases: Sequence[Case],
+    *,
+    runs: int,
+    model: Model,
+    admin_url: str,
+    results_dir: Path,
+    out: Any,
+    max_cost: float | None = None,
 ) -> int:
     print(
         f"Running {len(cases)} case{'s' if len(cases) != 1 else ''}, "
@@ -141,19 +169,34 @@ async def evaluate(
         file=out,
     )
     results: list[Run] = []
-    for case in cases:
-        results += await run_case(case, runs=runs, model=model, admin_url=admin_url, out=out)
-    text, every = summary(cases, results, runs)
     results_dir.mkdir(parents=True, exist_ok=True)
     saved = results_dir / f"{datetime.now(UTC):%Y-%m-%dT%H-%M-%SZ}.json"
-    saved.write_text(
-        json.dumps(
+
+    def spent() -> float:
+        return sum(run.cost or 0 for run in results)
+
+    def done(run: Run) -> bool:
+        # Saved after every run, not at the end: a crash or Ctrl-C mustn't lose runs already paid for.
+        results.append(run)
+        text = json.dumps(
             {"model": model.model_name, "runs": runs, "results": [asdict(r) for r in results]},
             indent=2,
             default=str,
         )
-    )
-    print(f"\n{text}\n\nEach run's finding and transcript: {saved}", file=out)
+        partial = saved.with_suffix(".tmp")
+        partial.write_text(text)
+        partial.replace(saved)
+        return max_cost is None or spent() < max_cost
+
+    for case in cases:
+        await run_case(case, runs=runs, model=model, admin_url=admin_url, done=done, out=out)
+        if max_cost is not None and spent() >= max_cost:
+            print(f"\nStopped: {_dollars(spent())} spent, and --max-cost is ${max_cost:g}.", file=out)
+            break
+    text, every = summary(cases, results, runs)
+    costs = [run.cost for run in results if run.cost is not None]
+    total = _dollars(sum(costs) if costs else None)
+    print(f"\n{text}\n\nTotal: {total}. Each run's finding and transcript: {saved}", file=out)
     return 0 if every else 1
 
 
@@ -167,9 +210,14 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     parser.add_argument(
         "--results", type=Path, default=RESULTS, help="Where to save (default: evals/results)."
     )
+    parser.add_argument(
+        "--max-cost", type=float, help="Start no more runs once this many US dollars are spent."
+    )
     args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    if args.max_cost is not None and args.max_cost <= 0:
+        parser.error("--max-cost must be more than 0")
     admin_url = os.environ.get("EVAL_DATABASE_URL", "").strip()
     if not admin_url:
         print(
@@ -186,7 +234,13 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     cases = [c for c in CASES if not args.case or c.name in args.case]
     return asyncio.run(
         evaluate(
-            cases, runs=args.runs, model=model, admin_url=admin_url, results_dir=args.results, out=sys.stdout
+            cases,
+            runs=args.runs,
+            model=model,
+            admin_url=admin_url,
+            results_dir=args.results,
+            out=sys.stdout,
+            max_cost=args.max_cost,
         )
     )
 
