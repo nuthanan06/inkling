@@ -186,6 +186,7 @@ def test_investigate_refuses_a_signal_it_cant_use(
     assert said in capsys.readouterr().err
 
 
+@pytest.mark.filterwarnings("ignore::pydantic_ai.models.anthropic.AnthropicLossyStrictSchemaWarning")
 def test_claude_is_offered_submit_finding_without_being_forced(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[httpx2.Request] = []
 
@@ -221,5 +222,8 @@ def test_claude_is_offered_submit_finding_without_being_forced(monkeypatch: pyte
     [request] = sent
     body = json.loads(request.content)
     assert [tool["name"] for tool in body["tools"]] == ["query_events", "submit_finding"]
+    # Strict: the API holds Claude to the schema.
+    assert body["tools"][1]["strict"] is True
+    assert body["tools"][1]["input_schema"]["additionalProperties"] is False
     # Claude Opus 5.5 refuses a forced tool_choice, so the model is left to choose.
     assert body.get("tool_choice", {"type": "auto"})["type"] == "auto"

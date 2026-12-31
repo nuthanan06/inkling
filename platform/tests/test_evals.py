@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
@@ -21,7 +21,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from evals import run
-from evals.cases import APP_FILE, CASES, CODE, DEPLOY, HOLIDAYS, NOW, VERSION, Case, world
+from evals.cases import APP_FILE, CASES, CODE, DEPLOY, HOLIDAYS, NOW, TORONTO, VERSION, Case, world
 from evals.database import case_database
 from inkling.analyst import instructions_for, model_named
 from inkling.models import Finding
@@ -130,10 +130,33 @@ async def test_the_false_alarm_is_the_holidays_and_nothing_else(database: Databa
     weekdays = [r["sign_ins"] for r in rows if r["day"] not in HOLIDAYS and r["day"].weekday() < 5]
     holidays = [r["sign_ins"] for r in rows if r["day"] in HOLIDAYS]
 
+    assert len(holidays) == len(HOLIDAYS) and min(holidays) >= 1
     assert sum(holidays) / len(HOLIDAYS) < 0.5 * sum(weekdays) / len(weekdays)
+    # And against the same days a week before, which had a weekend in them too.
+    week_before = [r["sign_ins"] for r in rows if r["day"] + timedelta(days=7) in HOLIDAYS]
+    assert sum(holidays) < 0.5 * sum(week_before)
     # Nothing added: every export completes, and there are no 500s from the export endpoint.
     names = [(e["name"], e["properties"].get("endpoint")) for e in EVENTS[case.name]]
     assert ("api_request_failed", "/api/export/assignments") not in names
+
+
+@pytest.mark.parametrize("day", sorted(HOLIDAYS), ids=str)
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
+def test_every_holiday_has_a_sign_in_and_normal_use(case: Case, day: date) -> None:
+    that_day = [
+        event
+        for event in EVENTS[case.name]
+        if datetime.fromisoformat(event["timestamp"]).astimezone(TORONTO).date() == day
+    ]
+
+    # Signed in, opened pages and loaded data. Others that day may have hit one of the seed's rare errors.
+    normal = [
+        user
+        for user in {event["user_id"] for event in that_day}
+        if {"login_succeeded", "page_viewed", "query_completed"}
+        <= {event["name"] for event in that_day if event["user_id"] == user}
+    ]
+    assert normal
 
 
 @pytest.mark.parametrize(

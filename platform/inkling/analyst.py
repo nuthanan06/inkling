@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
 from anthropic import AsyncAnthropic
 from pydantic_ai import Agent, Tool, ToolOutput
 from pydantic_ai.models import Model, infer_model
-from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
+from pydantic_ai.models.anthropic import (
+    AnthropicLossyStrictSchemaWarning,
+    AnthropicModel,
+    AnthropicModelSettings,
+)
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.settings import ModelSettings
@@ -29,6 +34,10 @@ INSTRUCTIONS = (Path(__file__).with_name("prompt.md")).read_text().strip()
 INKLING_MD = PLATFORM / "inkling.md"
 """What inkling is, its agents and their rules: the same for every app."""
 
+
+# Strict mode has no minimum lengths, so Pydantic AI warns that submit_finding's move to the descriptions.
+# Finding still checks them when a finding comes in, so the warning says nothing new on every run.
+warnings.filterwarnings("ignore", category=AnthropicLossyStrictSchemaWarning)
 
 SETTINGS = AnthropicModelSettings(
     # Claude Opus 5.5 defaults to medium; working out what the data says is worth more thought.
@@ -92,7 +101,11 @@ def build_investigator(app: str, model: Model | None = None) -> Agent[AnalystDep
         app,
         model,
         ToolOutput(
-            Finding, name="submit_finding", description="Submit your finding. Call it once, at the end."
+            Finding,
+            name="submit_finding",
+            description="Submit your finding. Call it once, at the end.",
+            # The API then only lets Claude write a finding that fits the schema.
+            strict=True,
         ),
     )
     agent.output_validator(check_evidence)

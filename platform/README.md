@@ -154,6 +154,7 @@ The role has no password, which is enough on a database that trusts local connec
 - **Effort `high`.** Claude Opus 5.5 defaults to `medium`, and working out what the data says is worth more thought.
 - **Summarized thinking.** Claude Opus 5.5 returns its thinking empty by default; `summarized` gives a readable summary for the harness to print.
 - **Prompt caching.** Each step resends the whole conversation, so most of a run's input is repeats. Cached, they cost a fraction of the price (`anthropic_cache`), and runs within 5 minutes of each other share the tools and instructions too (`anthropic_cache_instructions`).
+- **Strict findings.** `submit_finding` is a strict tool, so the API only lets Claude write a finding that fits the schema. Strict mode can't enforce minimum lengths; `Finding` still checks those itself.
 - **Refusal fallbacks.** If Claude refuses a request, the API answers it with another model, chosen for that kind of refusal (`fallbacks: "default"`). Pydantic AI has no setting for this, so it goes in `extra_body`.
 - **No banner or update check.** Pydantic AI prints a banner on each run and checks online for a newer version once a day. `inkling` turns both off; set `PYDANTIC_AI_NO_BANNER` or `PYDANTIC_AI_NO_VERSION_CHECK` to `0` to turn one back on.
 

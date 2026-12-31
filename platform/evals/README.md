@@ -34,7 +34,7 @@ Every case starts from the same fortnight of portal use:
 | `export` | No assignments export has completed since Dec 26, though staff keep clicking | `real`, naming `server/export.py` | Every assignments export since the deploy answers 500, and staff try again |
 | `slow` | The delegates table has loaded about six times slower since Dec 26 | `real`, naming `server/delegates.py` | `query_completed` for `delegates` takes 5 to 7 times as long; other queries don't |
 | `email` | Since Dec 26, most email sends report dozens of failed recipients | `real`, naming `server/emailer.py` | Each send's last partial batch of 50 fails. A send of exactly 50 has no failures, which fits the bug |
-| `holiday` | Sign-ins fell by more than half from Dec 24 to Dec 27 | `not_real` | Nothing: it's Christmas, and the people who did sign in used the portal as usual |
+| `holiday` | Sign-ins fell by more than half from Dec 24 to Dec 27 | `not_real` | Nothing: it's Christmas, and the people who did sign in used the portal as usual. Every day has at least one sign-in, so it can't pass for an outage |
 
 ## Grading
 

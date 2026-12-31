@@ -53,6 +53,7 @@ def world(symptoms: Callable[[list[Event], random.Random], list[Event]] | None =
     after it, in time order."""
     rng = random.Random(SEED)
     events = seed.portal_events(rng, days=DAYS, now=NOW, quiet_days=HOLIDAYS)
+    events += _holiday_visits(events)
     if symptoms is not None:
         events = symptoms(events, rng)
     for event in events:
@@ -61,6 +62,23 @@ def world(symptoms: Callable[[list[Event], random.Random], list[Event]] | None =
         if _after_deploy(event):
             event["context"] = {**event["context"], "app_version": VERSION}
     return sorted(events, key=lambda event: event["timestamp"])
+
+
+def _holiday_visits(events: list[Event]) -> list[Event]:
+    """An ordinary visit on each holiday nobody signed in, so no day is empty: a day without a single
+    sign-in could just as well be an outage. It has its own random numbers, which leaves the other days as
+    they were."""
+    signed_in = {_day(event) for event in events if event["name"] == "login_succeeded"}
+    visits: list[Event] = []
+    for day in sorted(HOLIDAYS - signed_in):
+        s = _session(random.Random(SEED), "sec_02", _when(day.day, 19, 20))
+        seed._work(s, weekday=False, send_email=False)
+        visits += s.events
+    return visits
+
+
+def _day(event: Event) -> date:
+    return _parse(event["timestamp"]).astimezone(TORONTO).date()
 
 
 def _after_deploy(event: Event) -> bool:
