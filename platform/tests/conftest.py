@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -93,3 +95,50 @@ async def analyst_db(database: Database) -> AsyncIterator[asyncpg.Pool]:
     pool = await asyncpg.create_pool(database.analyst_url, min_size=1, max_size=2)
     yield pool
     await pool.close()
+
+
+async def insert_event(conn: asyncpg.Connection, app: str, name: str, **properties: object) -> None:
+    now = datetime(2026, 12, 28, 19, 30, tzinfo=UTC)
+    await conn.execute(
+        """
+        INSERT INTO events (app, event_id, name, source, user_id, session_id, target_type, target_id,
+                            page, "timestamp", sent_at, received_at, occurred_at, schema_version,
+                            context, properties)
+        VALUES ($1, $2, $3, 'server', 'sec_01', NULL, NULL, NULL, NULL, $4, $4, $4, $4, 1,
+                '{"sdk_version": "1.0.0"}', $5)
+        """,
+        app,
+        uuid.uuid4(),
+        name,
+        now,
+        json.dumps(properties),
+    )
+
+
+@pytest.fixture
+def events(database: Database) -> Iterator[None]:
+    """Three ssicsim events and one from another app, which ssicsim's analyst must never see.
+
+    A plain fixture, so tests that call main(), which runs its own event loop, can use it too."""
+
+    async def insert() -> None:
+        conn = await asyncpg.connect(database.admin_url)
+        try:
+            await conn.execute("TRUNCATE events")
+            await insert_event(conn, "ssicsim", "csv_exported", export_type="delegates", row_count=241)
+            await insert_event(conn, "ssicsim", "csv_exported", export_type="financial", row_count=241)
+            await insert_event(conn, "ssicsim", "login_succeeded", method="google")
+            await insert_event(conn, "other", "secret_viewed", note="another app's data")
+        finally:
+            await conn.close()
+
+    async def clear() -> None:
+        conn = await asyncpg.connect(database.admin_url)
+        try:
+            await conn.execute("TRUNCATE events")
+        finally:
+            await conn.close()
+
+    asyncio.run(insert())
+    yield
+    asyncio.run(clear())

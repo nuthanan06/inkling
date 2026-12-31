@@ -7,6 +7,7 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/analyst.py` | The analyst agent: its instructions, its model and the request settings |
 | `inkling/harness.py` | Runs an agent and prints every step as it happens |
 | `inkling/models.py` | What the analyst is handed and hands on: a `Signal` in, a `Finding` out |
+| `inkling/evidence.py` | Runs a finding's queries again and rejects numbers that aren't in the results |
 | `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
 | `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate` and `inkling setup-analyst` |
@@ -103,7 +104,12 @@ The analyst reruns the query, narrows it down, looks for evidence against its ow
 | `evidence_against` | What it checked that could have shown it wrong, and what that showed |
 | `missing` | For `missing_data`: the event or property that would settle it |
 
-A finding that doesn't fit, such as `real` with no evidence, goes back to the model with the reason, up to 3 times in a row. An investigation gets 30 steps (`--max-steps`).
+A finding that doesn't fit goes back to the model with the reason, up to 3 times in a row. Two checks:
+
+- **Its shape.** For example, a `real` finding needs evidence, and a `missing_data` finding needs `missing`.
+- **Its numbers** (`inkling/evidence.py`). Each evidence query is run again, and every number listed for it must be in the result, as written or rounded to as many decimals as the quote has. A rate can also be quoted as a percentage, so 0.6667 can be quoted as 0.67, 0.7 or 66.7, but 1,113 can't be quoted as 1,100. A wrong number goes back with the query's real result, so the model can see what it should have said.
+
+The numbers check catches a number the model misread, rounded too far or made up, and a query it changed after running it. It can't catch a true number that doesn't mean what the claim says; that's what the evals are for. An investigation gets 30 steps (`--max-steps`).
 
 ## What the analyst can and can't do with the database
 

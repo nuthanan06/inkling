@@ -12,6 +12,7 @@ from pydantic_ai.output import OutputSpec
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.settings import ModelSettings
 
+from inkling.evidence import check_evidence
 from inkling.models import Finding
 from inkling.tools import QUERY_RETRIES, AnalystDeps, query_events
 
@@ -79,14 +80,17 @@ def build_analyst(app: str, model: Model | None = None) -> Agent[AnalystDeps, st
 
 
 def build_investigator(app: str, model: Model | None = None) -> Agent[AnalystDeps, Finding]:
-    """The analyst, investigating a Signal. It ends by calling submit_finding with a Finding."""
-    return _agent(
+    """The analyst, investigating a Signal. It ends by calling submit_finding with a Finding, which is
+    accepted only once every evidence query, run again, has the numbers it quotes."""
+    agent = _agent(
         app,
         model,
         ToolOutput(
             Finding, name="submit_finding", description="Submit your finding. Call it once, at the end."
         ),
     )
+    agent.output_validator(check_evidence)
+    return agent
 
 
 def _agent[OutputT](
