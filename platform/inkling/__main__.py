@@ -47,6 +47,11 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
             help="The app's file: its goals, flows, events and what's normal (default: %(default)s).",
         )
         command.add_argument(
+            "--code",
+            type=Path,
+            help="The app's code, for search_code and read_file. Without it the analyst sees only events.",
+        )
+        command.add_argument(
             "--model",
             default=os.environ.get("INKLING_MODEL"),
             help="A Pydantic AI model name, e.g. openai:gpt-6.3-astra (default: INKLING_MODEL, else Claude).",
@@ -70,6 +75,9 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         return asyncio.run(_setup(args.app, args.role))
     if args.max_steps < 1:
         parser.error("--max-steps must be at least 1")
+    if args.code is not None and not args.code.is_dir():
+        print(f"--code {args.code} isn't a folder.", file=sys.stderr)
+        return 2
     if model is None:
         try:
             model = model_named(args.model)
@@ -92,11 +100,13 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         except ValidationError as error:
             print(f"{args.signal} isn't a signal: {error}", file=sys.stderr)
             return 2
-        return asyncio.run(_run(signal, args.context, args.max_steps, model))
-    return asyncio.run(_run(args.question, args.context, args.max_steps, model))
+        return asyncio.run(_run(signal, args.context, args.code, args.max_steps, model))
+    return asyncio.run(_run(args.question, args.context, args.code, args.max_steps, model))
 
 
-async def _run(question: str | Signal, context_path: Path, max_steps: int, model: Model) -> int:
+async def _run(
+    question: str | Signal, context_path: Path, code: Path | None, max_steps: int, model: Model
+) -> int:
     """Ask a question, or investigate a signal: the same loop, ending in words or in a Finding."""
     url = os.environ.get("ANALYST_DATABASE_URL", "").strip()
     if not url:
@@ -113,7 +123,7 @@ async def _run(question: str | Signal, context_path: Path, max_steps: int, model
         print(f"Can't connect to ANALYST_DATABASE_URL: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
     try:
-        deps = AnalystDeps(db=pool)
+        deps = AnalystDeps(db=pool, code=code)
         if isinstance(question, Signal):
             investigator = build_investigator(context, model)
             found = await harness.run(

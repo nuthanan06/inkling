@@ -47,6 +47,18 @@ class Evidence(BaseModel):
     )
 
 
+class CodeRef(BaseModel):
+    """A place in the app's code that the explanation rests on."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(
+        min_length=1, description="The file, relative to the root of the code, as search_code shows it."
+    )
+    line: int = Field(ge=1, description="The line the cause is on, or starts on.")
+    why: str = Field(min_length=1, description="What this line has to do with the finding.")
+
+
 class Finding(BaseModel):
     """The analyst's answer to a signal: whether it's real, why, and what shows it."""
 
@@ -73,6 +85,12 @@ class Finding(BaseModel):
     evidence_against: str = Field(
         min_length=1,
         description="What you checked that could have shown your explanation wrong, and what it showed.",
+    )
+    code: list[CodeRef] = Field(
+        default_factory=list,
+        description=(
+            'Where in the code the cause is. A "real" finding needs at least one, when the run has code.'
+        ),
     )
     missing: str | None = Field(
         default=None,
@@ -103,4 +121,6 @@ class Finding(BaseModel):
         for number, item in enumerate(self.evidence, 1):
             lines += ["", f"Evidence {number}: {item.claim}", textwrap.indent(item.sql.strip(), "    ")]
         lines += ["", f"Evidence against: {self.evidence_against}"]
+        if self.code:
+            lines += ["", "Code:", *(f"  {ref.path}:{ref.line}: {ref.why}" for ref in self.code)]
         return "\n".join(lines)
