@@ -1,11 +1,13 @@
-"""The eval cases and their runner, without a real model: each plant must show up in its case's
+"""The eval cases and their runner, without a real model: each problem must show up in its case's
 events, and the runner must grade a scripted analyst the way the README says."""
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -15,10 +17,12 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RequestUsage
 
 from evals import run
-from evals.cases import CASES, CODE, DEPLOY, HOLIDAYS, NOW, VERSION, Case, world
+from evals.cases import APP_FILE, CASES, CODE, DEPLOY, HOLIDAYS, NOW, VERSION, Case, world
 from evals.database import case_database
+from inkling.analyst import instructions_for
 from inkling.models import Finding
 from inkling.tools import QueryLimits, fetch_rows
 from tests.conftest import Database
@@ -126,7 +130,7 @@ async def test_the_false_alarm_is_the_holidays_and_nothing_else(database: Databa
     holidays = [r["sign_ins"] for r in rows if r["day"] in HOLIDAYS]
 
     assert sum(holidays) / len(HOLIDAYS) < 0.5 * sum(weekdays) / len(weekdays)
-    # Nothing planted: every export completes, and there are no 500s from the export endpoint.
+    # Nothing added: every export completes, and there are no 500s from the export endpoint.
     names = [(e["name"], e["properties"].get("endpoint")) for e in EVENTS[case.name]]
     assert ("api_request_failed", "/api/export/assignments") not in names
 
@@ -212,6 +216,74 @@ def test_a_right_analyst_passes_every_case(
     assert len(results) == 8
     assert results[0]["finding"]["verdict"] == "real"
     assert results[0]["transcript"].startswith("── Signal\n")
+
+
+def test_a_crash_keeps_the_runs_before_it(
+    database: Database, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("EVAL_DATABASE_URL", database.admin_url)
+    right = analyst(RIGHT).function
+    assert right is not None
+    calls = 0
+
+    def crashes_on_the_third_run(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise RuntimeError("the laptop slept")
+        reply = right(messages, info)
+        assert isinstance(reply, ModelResponse)
+        return reply
+
+    with pytest.raises(RuntimeError, match="the laptop slept"):
+        run.main(
+            ["--runs", "5", "--case", "holiday", "--results", str(tmp_path)],
+            model=FunctionModel(crashes_on_the_third_run),
+        )
+
+    [saved] = tmp_path.iterdir()
+    assert [r["run"] for r in json.loads(saved.read_text())["results"]] == [1, 2]
+
+
+def test_max_cost_stops_before_the_next_run_and_counts_runs_without_a_finding(
+    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("EVAL_DATABASE_URL", database.admin_url)
+    monkeypatch.setattr(run, "STEPS", 2)
+
+    def never_submits(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        usage = RequestUsage(input_tokens=1000, cache_read_tokens=800, cost=Decimal("0.25"))
+        return ModelResponse(parts=[ToolCallPart("query_events", {"sql": "SELECT 1"})], usage=usage)
+
+    code = run.main(
+        ["--runs", "5", "--max-cost", "0.9", "--results", str(tmp_path)], model=FunctionModel(never_submits)
+    )
+
+    printed = capsys.readouterr().out
+    assert code == 1
+    assert "run 1/5  WRONG: stopped without a finding  (2 steps, 2,000 tokens in, 1,600 of them" in printed
+    assert "Stopped: $1.00 spent, and --max-cost is $0.9." in printed
+    [saved] = tmp_path.iterdir()
+    assert [r["cost"] for r in json.loads(saved.read_text())["results"]] == [0.5, 0.5]
+
+
+@pytest.mark.anyio
+async def test_nothing_the_analyst_sees_says_its_a_test(database: Database) -> None:
+    seen = {str(path.relative_to(CODE)): path.read_text() for path in CODE.rglob("*") if path.is_file()}
+    seen |= {str(path.relative_to(CODE)): path.name for path in CODE.rglob("*") if path.is_dir()}
+    for case in CASES:
+        seen[f"{case.name}'s signal"] = case.signal.prompt()
+        seen[f"{case.name}'s events"] = json.dumps(case.events())
+    async with case_database(database.admin_url, []) as url:
+        conn = await asyncpg.connect(url)
+        seen["the database"] = await conn.fetchval("SELECT current_user || ' ' || current_database()")
+        await conn.close()
+    seen["the prompt"] = instructions_for(APP_FILE.read_text())
+
+    hint = re.compile(r"(?i)(?<![a-z])(plant(s|ed)?|evals?|seed(s|ed)?|fake|synthetic|stand-in)(?![a-z])")
+    hints = {where: found.group() for where, text in seen.items() if (found := hint.search(text))}
+
+    assert hints == {}
 
 
 def test_an_analyst_that_cries_wolf_fails_the_false_alarm(

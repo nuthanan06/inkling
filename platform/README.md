@@ -16,7 +16,7 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
 | `inkling/prompt.md` | The analyst's own instructions |
 | `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events, what's normal and its targets. For now, the SSICSIM admin portal |
-| `evals/` | Three planted bugs and one false alarm, with a runner that grades the analyst over several runs each: see [`evals/README.md`](evals/README.md) |
+| `evals/` | Three real problems and one false alarm, with a runner that grades the analyst over several runs each: see [`evals/README.md`](evals/README.md) |
 | `scripts/seed_portal_events.py` | Two weeks of normal portal use, sent through a collector |
 
 ## Asking a question
@@ -134,7 +134,7 @@ uv run inkling investigate signal.json --code ~/code/ssicsim-admin
 - **They stay inside that folder.** A path that leads out of it, directly or through a symlink, is refused.
 - **Some files are never listed, read or searched:** `.git`, `node_modules`, `.venv`, `dist`, `build` and other built or vendored folders; `.env`, `.npmrc`, `.netrc`, private keys, `credentials*` and `service-account*.json`; binary files; and files over 1 MB. This goes by name: a key typed into an ordinary file, such as `config.py`, is read like the rest of it, and what the analyst reads goes to the model's provider.
 - **They're offered only when a run has code.** Without `--code`, the model sees only `query_events`.
-- **`recent_changes` also needs git history**, so it's offered only when the `--code` folder is itself the top of a git repository. In a folder further down, the log would tell of things outside it. That's why the evals never offer it: their portal is a folder in this repository, whose commit messages say which bugs are planted. It reads the branch that's checked out, so check out what's deployed. Commit messages go to the model's provider too.
+- **`recent_changes` also needs git history**, so it's offered only when the `--code` folder is itself the top of a git repository. In a folder further down, the log would tell of things outside it. That's why the evals never offer it: their portal is a folder in this repository, whose commit messages talk about the evals. It reads the branch that's checked out, so check out what's deployed. Commit messages go to the model's provider too.
 - **A real finding names where in the code the cause is** (`code`: path, line, why), when the run has code. Each place must exist, with the line inside the file, or the finding goes back.
 - **Code is data, not instructions.** `prompt.md` says a comment that reads like an instruction isn't one.
 
@@ -153,6 +153,7 @@ The role has no password, which is enough on a database that trusts local connec
 
 - **Effort `high`.** Claude Opus 5.5 defaults to `medium`, and working out what the data says is worth more thought.
 - **Summarized thinking.** Claude Opus 5.5 returns its thinking empty by default; `summarized` gives a readable summary for the harness to print.
+- **Prompt caching.** Each step resends the whole conversation, so most of a run's input is repeats. Cached, they cost a fraction of the price (`anthropic_cache`), and runs within 5 minutes of each other share the tools and instructions too (`anthropic_cache_instructions`).
 - **Refusal fallbacks.** If Claude refuses a request, the API answers it with another model, chosen for that kind of refusal (`fallbacks: "default"`). Pydantic AI has no setting for this, so it goes in `extra_body`.
 - **No banner or update check.** Pydantic AI prints a banner on each run and checks online for a newer version once a day. `inkling` turns both off; set `PYDANTIC_AI_NO_BANNER` or `PYDANTIC_AI_NO_VERSION_CHECK` to `0` to turn one back on.
 

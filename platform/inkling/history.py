@@ -2,7 +2,7 @@
 
 It's offered only when the --code folder is itself the top of a git repository. In a folder further
 down, the log would tell of things outside it: the evals' stand-in portal is one, and inkling's own
-commit messages say which bugs are planted in it.
+commit messages talk about the evals.
 """
 
 from __future__ import annotations

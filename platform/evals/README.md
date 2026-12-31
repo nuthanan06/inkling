@@ -1,12 +1,21 @@
 # Evals
 
-Does the analyst get it right? Three planted bugs and one false alarm, each run several times.
+Does the analyst get it right? Three real problems and one false alarm, each run several times.
 
 ```sh
 EVAL_DATABASE_URL=postgresql://localhost/postgres uv run python -m evals.run --runs 5
 ```
 
-`EVAL_DATABASE_URL` must be able to create databases and roles. Each case gets a database of its own, dropped afterwards. Every run is a real investigation with the chosen model (`--model`, as for `inkling ask`), so try `--runs 1 --case export` first and look at what one run costs.
+`EVAL_DATABASE_URL` must be able to create databases and roles. Each case gets a database of its own, dropped afterwards. Every run is a real investigation with the chosen model (`--model`, as for `inkling ask`), so it costs money. Start small:
+
+1. **One run of one case, on Haiku**, which costs a fraction of Opus: `--runs 1 --case export --model anthropic:claude-haiku-5-5`. It shows that everything works.
+2. **One run of each case on Haiku:** `--runs 1 --model anthropic:claude-haiku-5-5`. A case it gets wrong may only mean that the model is smaller, so don't change the prompt for that alone.
+3. **One run of each case on Opus**, the default model: `--runs 1`. Do this when you're happy with the prompt.
+4. **The full set** (`--runs 5`, 20 runs), when you need a score you can trust. One run each is too few to tell a better prompt from luck.
+
+`--max-cost 2` starts no more runs once $2 is spent. The run in progress still finishes, so it can end a little over.
+
+Each run's line says what it cost, by Pydantic AI's price list, and how many of its tokens came from the cache. After the first step or two, that should be most of them.
 
 ## The world
 
@@ -16,11 +25,11 @@ Every case starts from the same fortnight of portal use:
 - **Christmas is quiet.** About a third as many people sign in from Dec 24 to Dec 27.
 - **Version 2.4.0 ships on Dec 26 at 2 pm.** Every event after that carries it, and in every case, so the deploy can't be blamed just for being there.
 
-`portal/` is a stand-in for the portal's code at 2.4.0, written for the evals rather than copied from the real portal. It has all three bugs. Its comments and `CHANGELOG.md` read the way a developer would write them; they don't say where the bugs are.
+`portal/` is a stand-in for the portal's code at 2.4.0, written for the evals rather than copied from the real portal. It has all three bugs. Its comments and `CHANGELOG.md` read the way a developer would write them; they don't say where the bugs are, and nothing the analyst can see may hint that this is a test: not the folder, the events, the signals or the database's names. `test_evals.py` checks.
 
 ## The cases
 
-| Case | Signal | Right answer | Planted in the events |
+| Case | Signal | Right answer | What the events show |
 | --- | --- | --- | --- |
 | `export` | No assignments export has completed since Dec 26, though staff keep clicking | `real`, naming `server/export.py` | Every assignments export since the deploy answers 500, and staff try again |
 | `slow` | The delegates table has loaded about six times slower since Dec 26 | `real`, naming `server/delegates.py` | `query_completed` for `delegates` takes 5 to 7 times as long; other queries don't |
@@ -33,7 +42,7 @@ Every case starts from the same fortnight of portal use:
 - **A run that stops without a finding is wrong.**
 - **A case passes** with at least 4 of 5 runs right, the design doc's bar. The exit code is 0 only if every case passes.
 
-Each run's finding, transcript and token counts are saved in `evals/results/` (not committed).
+Each run's finding, transcript and token counts are saved in `evals/results/` (not committed) as soon as it ends, so stopping early keeps the runs you've paid for.
 
 Two things aren't graded yet:
 

@@ -151,7 +151,7 @@ def test_its_offered_only_at_the_top_of_a_repository(repo: Path) -> None:
 
     (repo / "server").mkdir()
     agent = build_analyst(APP, FunctionModel(answer))
-    # The evals' portal is a folder in inkling's own repository, whose log gives the planted bugs away.
+    # The evals' portal is a folder in inkling's own repository, whose log talks about the evals.
     for code in (None, repo, repo / "server", CODE):
         agent.run_sync("?", deps=AnalystDeps(db=cast(asyncpg.Pool, None), code=code))
 
