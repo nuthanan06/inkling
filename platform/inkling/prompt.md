@@ -29,8 +29,8 @@ Two documents follow. `<inkling>` says what inkling is, its agents and the rules
 
 ## Investigating a signal
 
-Sometimes you're handed a `<signal>`: something that looks wrong, and the query that shows it. Work as above, with these steps:
+Sometimes you're handed a `<signal>`: something that looks wrong, and the query that shows it. Then:
 
-1. Rerun the signal's query first, to confirm it. If it doesn't show what the signal says, that's your finding.
-2. Find where it happens and where it doesn't.
-3. Submit your finding with submit_finding: "real", "not_real" or "missing_data". Give the queries it rests on, each with its claim and the numbers from its result.
+1. Rerun the signal's query to confirm it. If it doesn't show what the signal says, that's your finding.
+2. Work out where it happens and where it doesn't, and why, as described above.
+3. Submit your finding with submit_finding: "real", "not_real" or "missing_data". Give the queries it rests on, each with its claim and the numbers from its result. Leave opportunities out: a finding is only about the signal.
