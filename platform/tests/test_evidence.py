@@ -115,6 +115,16 @@ async def test_a_wrong_number_goes_back_with_the_real_result(
     ) in capsys.readouterr().out
 
 
+async def test_a_claim_that_lists_no_numbers_goes_back(events: None, analyst_db: asyncpg.Pool) -> None:
+    unlisted = finding(evidence=[evidence("There were 500 exports.", EXPORTS)])
+    agent = build_investigator(APP, investigating(unlisted, finding()))
+
+    result = await agent.run(SIGNAL.prompt(), deps=AnalystDeps(db=analyst_db))
+
+    assert result.output.evidence[0].claim == "There are 3 events."
+    assert "at least 1 item" in str(result.all_messages())
+
+
 async def test_a_query_that_fails_when_run_again_goes_back(events: None, analyst_db: asyncpg.Pool) -> None:
     unreadable = finding(evidence=[evidence("There were 4 events.", "SELECT count(*) FROM events", 4)])
     agent = build_investigator(APP, investigating(unreadable, finding()))

@@ -2,6 +2,8 @@
 
 The app inkling watches, as its app name `ssicsim`. This file is what the agents know about it beyond its events (what inkling itself is lives in `../inkling.md`): what it's for, the flows that matter, the events each one sends, and what normal looks like. Keep it short and true; when the portal changes, change this.
 
+Timezone: America/Toronto.
+
 ## What it's for
 
 SSICSIM is a student-run conference with committees, much like Model UN. Delegates register, get assigned a character in a committee, and attend on the conference weekend. The admin portal is the secretariat's tool for running all of that: about 8 staff who sign in with their own accounts. Delegates never use it.
@@ -19,32 +21,32 @@ The portal's goals, in order:
 | --- | --- | --- | --- |
 | Sign in | `/sign-in`, then `/dashboard` | A staff member signs in; only allowlisted accounts get in | `login_succeeded`, `login_failed` (server) |
 | Review delegates | `/delegates` | The table loads; staff filter, search and edit delegates, alone or in bulk | `query_completed`, `delegates_filtered`, `delegate_updated` |
-| Export | `/delegates` | **Export CSV** has four options: delegates, delegations, assignments, financial | `csv_export_clicked` (browser), `csv_exported` (server) |
+| Export | `/delegates` | **Export CSV** has four options: delegates, delegations, assignments, financial | `csv_export_clicked` (client), `csv_exported` (server) |
 | Assign | `/assignments` | A full-page flow: pick a delegate, pick a character in a committee, save | `assignment_saved` (server) |
 | Set up committees | `/committees`, `/committees/<id>/edit` | Add committees and characters, with each character's priority and experience | `committee_updated` (server) |
-| Email | `/emailer`, `/emailer/templates` | Pick a template and recipients, review, send | `email_send_started` (browser), `email_send_completed` (server) |
+| Email | `/emailer`, `/emailer/templates` | Pick a template and recipients, review, send | `email_send_started` (client), `email_send_completed` (server) |
 | Check in | `/events/check-in` | On the conference weekend, mark delegates as arrived | `delegate_checked_in` (server) |
 
 Every page sends `page_viewed`. A failed request from the browser to the portal's API sends `api_request_failed`.
 
 ## Events
 
-Browser events have a `session_id`; server events don't. `user_id` is the staff member's ID, like `sec_03`. Targets are IDs only: a delegate is `delegate` / `d_<n>`, a committee is `committee` / `c_<n>`.
+`client` events come from the browser and have a `session_id`; `server` events don't. `user_id` is the staff member's ID, like `sec_03`. Targets are IDs only: a delegate is `delegate` / `d_<n>`, a committee is `committee` / `c_<n>`.
 
 | Event | Source | Target | Properties |
 | --- | --- | --- | --- |
-| `page_viewed` | browser | | none |
+| `page_viewed` | client | | none |
 | `login_succeeded` | server | | `method`: `google` |
 | `login_failed` | server | | `reason`: `not_allowlisted` or `oauth_error` |
-| `query_completed` | browser | | `query`: `delegates`, `committees`, `assignments` or `templates`; `duration_ms`; `row_count` |
-| `api_request_failed` | browser | | `endpoint`, e.g. `/api/delegates`; `status`, e.g. `500` |
-| `delegates_filtered` | browser | | `filter`: `status`, `committee`, `delegation` or `search`; `result_count` |
+| `query_completed` | client | | `query`: `delegates`, `committees`, `assignments` or `templates`; `duration_ms`; `row_count` |
+| `api_request_failed` | client | | `endpoint`, e.g. `/api/delegates`; `status`, e.g. `500` |
+| `delegates_filtered` | client | | `filter`: `status`, `committee`, `delegation` or `search`; `result_count` |
 | `delegate_updated` | server | delegate | `fields_changed`; `bulk`: true when saved from the bulk-edit table |
-| `csv_export_clicked` | browser | | `export_type`: `delegates`, `delegations`, `assignments` or `financial` |
+| `csv_export_clicked` | client | | `export_type`: `delegates`, `delegations`, `assignments` or `financial` |
 | `csv_exported` | server | | `export_type`; `row_count` |
 | `assignment_saved` | server | delegate | `committee_id`; `character_priority`: 1 to 3 |
 | `committee_updated` | server | committee | `character_count` |
-| `email_send_started` | browser | | `template_id`; `recipient_count` |
+| `email_send_started` | client | | `template_id`; `recipient_count` |
 | `email_send_completed` | server | | `template_id`; `recipient_count`; `failed_count` |
 | `delegate_checked_in` | server | delegate | `event_slug` |
 
@@ -62,3 +64,14 @@ Late December is assignment season: registration has closed and the conference i
 - **Check-in:** none until the conference weekend.
 
 Not a problem on its own: one staff member doing most of a day's work, a quiet day, or a burst of bulk `delegate_updated` events after a cleanup.
+
+## Targets
+
+What the portal should manage, whatever is normal:
+
+| What | Target | Measured by |
+| --- | --- | --- |
+| Delegates table load | 95% under 2 s | `query_completed` where `query` is `delegates`: `duration_ms` |
+| API failures | Under 3% of queries over a week | `api_request_failed` / `query_completed` |
+| Exports finish | 99% within 10 s | `csv_export_clicked`, then `csv_exported` with the same `user_id` and `export_type` |
+| Emails delivered | Under 1% failed | `email_send_completed`: `failed_count` / `recipient_count` |

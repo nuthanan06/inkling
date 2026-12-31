@@ -156,7 +156,7 @@ def test_grading(case: str, finding: dict[str, Any] | None, graded: tuple[bool, 
                 "summary": "s",
                 "scope": "s",
                 "explanation": "s",
-                "evidence": [{"claim": "c", "sql": "SELECT 1", "numbers": []}],
+                "evidence": [{"claim": "c", "sql": "SELECT 1", "numbers": [1]}],
                 "evidence_against": "s",
                 "code": [{"path": path, "line": 1, "why": "w"} for path in finding["code"]],
                 "missing": "m" if finding["verdict"] == "missing_data" else None,
@@ -181,7 +181,7 @@ def analyst(verdicts: Mapping[str, str]) -> FunctionModel:
             "summary": "s",
             "scope": "s",
             "explanation": "s",
-            "evidence": [{"claim": "The signal's query.", "sql": case.signal.sql, "numbers": []}],
+            "evidence": [{"claim": "c", "sql": "SELECT 1", "numbers": [1]}],
             "evidence_against": "s",
             "code": [{"path": case.code_path or "server/auth.py", "line": 1, "why": "w"}]
             if verdict == "real"
