@@ -7,10 +7,12 @@ import asyncio
 import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 import asyncpg
 from pydantic_ai.models import Model
 
+from inkling import harness
 from inkling.access import setup_analyst
 from inkling.analyst import build_analyst
 from inkling.tools import AnalystDeps
@@ -20,8 +22,14 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     parser = argparse.ArgumentParser(prog="inkling", description="Ask inkling's agents about your app.")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    ask = commands.add_parser("ask", help="Ask the analyst one question.")
+    ask = commands.add_parser("ask", help="Ask the analyst one question, and watch each step it takes.")
     ask.add_argument("question", help="What you want to know, in plain words.")
+    ask.add_argument(
+        "--context",
+        type=Path,
+        default=Path("inkling.md"),
+        help="The app's description: its goals, flows and what's normal (default: ./inkling.md).",
+    )
 
     setup = commands.add_parser(
         "setup-analyst",
@@ -33,20 +41,24 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     args = parser.parse_args(argv)
     if args.command == "setup-analyst":
         return asyncio.run(_setup(args.app, args.role))
-    return asyncio.run(_ask(args.question, model))
+    return asyncio.run(_ask(args.question, args.context, model))
 
 
-async def _ask(question: str, model: Model | None) -> int:
+async def _ask(question: str, context_path: Path, model: Model | None) -> int:
     url = os.environ.get("ANALYST_DATABASE_URL", "").strip()
     if not url:
         print("ANALYST_DATABASE_URL isn't set: point it at the database as an analyst role.", file=sys.stderr)
         return 2
+    try:
+        context = context_path.read_text()
+    except OSError as error:
+        print(f"Can't read the app's context at {context_path}: {error.strerror}.", file=sys.stderr)
+        return 2
     pool = await asyncpg.create_pool(url, min_size=1, max_size=2)
     try:
-        result = await build_analyst(model).run(question, deps=AnalystDeps(db=pool))
+        await harness.run(build_analyst(context, model), question, AnalystDeps(db=pool))
     finally:
         await pool.close()
-    print(result.output)
     return 0
 
 

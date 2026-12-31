@@ -5,29 +5,56 @@ The agents that read an app's events and explain what they find. The plan has fi
 | File | What it is |
 | --- | --- |
 | `inkling/analyst.py` | The analyst agent: its instructions, its model and the request settings |
+| `inkling/harness.py` | Runs an agent and prints every step as it happens |
 | `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
 | `inkling/__main__.py` | The command line: `inkling ask` and `inkling setup-analyst` |
+| `inkling.md` | What the agents know about the app beyond its events: its goals, key flows, events and what's normal. For now, the SSICSIM admin portal |
+| `scripts/seed_portal_events.py` | Two weeks of normal portal use, sent through a collector |
 
 ## Asking a question
 
-You need the collector's Postgres, with some events in it, for example from the SDK's example app.
+You need the collector's Postgres, with some events in it.
 
 ```sh
 # 1. The collector, storing events for the app ssicsim
 cd collector
 DATABASE_URL=postgresql://localhost/inkling WRITE_KEYS=wk_local=ssicsim PORT=8787 uv run python -m collector
 
-# 2. A role that can read only ssicsim's events, made as a user that owns the events table
+# 2. Two weeks of normal portal use, sent through it
 cd platform
+uv run python scripts/seed_portal_events.py --write-key wk_local
+
+# 3. A role that can read only ssicsim's events, made as a user that owns the events table
 DATABASE_URL=postgresql://localhost/inkling uv run inkling setup-analyst --app ssicsim --role inkling_analyst_ssicsim
 
-# 3. Ask, as that role
+# 4. Ask, as that role
 export ANALYST_DATABASE_URL=postgresql://inkling_analyst_ssicsim@localhost/inkling
-uv run inkling ask "Which pages get the most views?"
+uv run inkling ask "How long does the delegates table take to load, and is that normal?"
 ```
 
-Claude is reached with the Anthropic SDK's own credentials: a sign-in from Anthropic's CLI (`ant auth login`), or `ANTHROPIC_API_KEY`.
+`ask` reads `./inkling.md` for the app's context; pass `--context` for another file. It prints every step of the loop as it happens: what the model thinks (a summary), what it says, each query it runs and what came back, and the tokens each step used:
+
+```text
+── Question
+  How long do the tables take to load?
+── Step 1 · 4,812 tokens in, 211 out
+  thinks:
+    Compare load times per table with inkling.md's 300-900 ms.
+  calls query_events:
+    SELECT properties->>'query' AS query, count(*) AS loads, …
+  query_events returned:
+    4 rows.
+    query | loads | p50_ms
+    delegates | 83 | 526.0
+    …
+── Step 2 · 5,190 tokens in, 164 out
+── Answer, after 2 steps
+  The delegates table's median load is 526 ms, inside the normal 300 to 900 ms. …
+── 2 requests, 1 tool call, 10,002 tokens in, 375 out
+```
+
+A tool's result is cut to 12 lines in print; the model gets all of it. Claude is reached with the Anthropic SDK's own credentials: a sign-in from Anthropic's CLI (`ant auth login`), or `ANTHROPIC_API_KEY`.
 
 ## What the analyst can and can't do with the database
 
@@ -43,6 +70,7 @@ The role has no password, which is enough on a database that trusts local connec
 ## Request settings
 
 - **Effort `high`.** Claude Opus 5.5 defaults to `medium`, and working out what the data says is worth more thought.
+- **Summarized thinking.** Claude Opus 5.5 returns its thinking empty by default; `summarized` gives a readable summary for the harness to print.
 - **Refusal fallbacks.** If Claude refuses a request, the API answers it with another model, chosen for that kind of refusal (`fallbacks: "default"`). Pydantic AI has no setting for this, so it goes in `extra_body`.
 - **No banner or update check.** Pydantic AI prints a banner on each run and checks online for a newer version once a day. `inkling` turns both off; set `PYDANTIC_AI_NO_BANNER` or `PYDANTIC_AI_NO_VERSION_CHECK` to `0` to turn one back on.
 
@@ -52,7 +80,7 @@ The role has no password, which is enough on a database that trusts local connec
 TEST_DATABASE_URL=postgresql://localhost/postgres uv run pytest
 ```
 
-The database tests make a database of their own with the collector's real migrations and two analyst roles, and drop all of it after. Without `TEST_DATABASE_URL` they're skipped (CI requires it).
+The database tests make a database of their own with the collector's real migrations and two analyst roles, and drop all of it after. Without `TEST_DATABASE_URL` they're skipped (CI requires it). The seed test checks every seeded event against the event schema, and that the seed sends exactly the events `inkling.md` lists.
 
 The tests use Pydantic AI's scripted models (`TestModel`, `FunctionModel`), and `tests/conftest.py` blocks real model requests, so they never call Claude or cost anything. One test builds a real Claude request on a fake transport, to check what would be sent.
 
