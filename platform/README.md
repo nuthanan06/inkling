@@ -64,6 +64,18 @@ A tool's result is cut to 12 lines in print; the model gets all of it.
 
 `ask` exits with 0 after an answer, 1 when the run stopped without one, and 2 for a usage mistake such as a missing `ANALYST_DATABASE_URL`. Claude is reached with the Anthropic SDK's own credentials: a sign-in from Anthropic's CLI (`ant auth login`), or `ANTHROPIC_API_KEY`.
 
+### Another model
+
+Claude Opus 5.5 is the default, and what the request settings below are tuned for. Any model Pydantic AI supports works too: install its provider's extra, set its key, and name it with `--model` or `INKLING_MODEL`.
+
+```sh
+uv sync --extra openai          # or --extra google
+export OPENAI_API_KEY=…
+uv run inkling ask "Which pages get the most views?" --model openai:gpt-6.3-astra
+```
+
+Models other than Claude get none of Claude's settings (effort, refusal fallbacks, summarized thinking), since another API would refuse them; only the 16,000-token output cap carries over. Another Claude is `--model anthropic:claude-sonnet-5-5`.
+
 ## What the analyst can and can't do with the database
 
 The model writes its own SQL, so the limits are in the database, not the prompt:
