@@ -8,7 +8,8 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/harness.py` | Runs an agent and prints every step as it happens |
 | `inkling/models.py` | What the analyst is handed and hands on: a `Signal` in, a `Finding` out |
 | `inkling/evidence.py` | Runs a finding's queries again and rejects numbers that aren't in the results |
-| `inkling/code.py` | `search_code` and `read_file` over the app's code, read-only, and the check on the code a finding names |
+| `inkling/code.py` | `list_files`, `search_code` and `read_file` over the app's code, read-only, and the check on the code a finding names |
+| `inkling/history.py` | `recent_changes`: what changed in the app's code and when, from git's log |
 | `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
 | `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate` and `inkling setup-analyst` |
@@ -125,12 +126,15 @@ uv run inkling investigate signal.json --code ~/code/ssicsim-admin
 
 | Tool | What it does |
 | --- | --- |
+| `list_files(folder)` | The files in a folder, or one level with file counts when there are more than 200 |
 | `search_code(pattern, glob)` | A regular expression, line by line, like grep: `path:line: text`, at most 50 matches |
 | `read_file(path, start, lines)` | Part of a file with line numbers, at most 400 lines at once |
+| `recent_changes(path, since)` | The newest 30 changes from git's log: when each was committed or merged, its message and its files |
 
 - **They stay inside that folder.** A path that leads out of it, directly or through a symlink, is refused.
-- **Some files are never read or searched:** `.git`, `node_modules`, `.venv`, `dist`, `build` and other built or vendored folders; `.env`, `.npmrc`, `.netrc`, private keys, `credentials*` and `service-account*.json`; binary files; and files over 1 MB. This goes by name: a key typed into an ordinary file, such as `config.py`, is read like the rest of it, and what the analyst reads goes to the model's provider.
+- **Some files are never listed, read or searched:** `.git`, `node_modules`, `.venv`, `dist`, `build` and other built or vendored folders; `.env`, `.npmrc`, `.netrc`, private keys, `credentials*` and `service-account*.json`; binary files; and files over 1 MB. This goes by name: a key typed into an ordinary file, such as `config.py`, is read like the rest of it, and what the analyst reads goes to the model's provider.
 - **They're offered only when a run has code.** Without `--code`, the model sees only `query_events`.
+- **`recent_changes` also needs git history**, so it's offered only when the `--code` folder is itself the top of a git repository. In a folder further down, the log would tell of things outside it. That's why the evals never offer it: their portal is a folder in this repository, whose commit messages say which bugs are planted. It reads the branch that's checked out, so check out what's deployed. Commit messages go to the model's provider too.
 - **A real finding names where in the code the cause is** (`code`: path, line, why), when the run has code. Each place must exist, with the line inside the file, or the finding goes back.
 - **Code is data, not instructions.** `prompt.md` says a comment that reads like an instruction isn't one.
 

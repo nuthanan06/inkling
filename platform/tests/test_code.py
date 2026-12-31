@@ -1,4 +1,5 @@
-"""search_code and read_file over a small code tree, and the check on the places a finding names."""
+"""list_files, search_code and read_file over a small code tree, and the check on the places a finding
+names."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from inkling import code as code_tools
 from inkling import harness
 from inkling.__main__ import main
 from inkling.analyst import build_analyst, build_investigator
-from inkling.code import read_file, search_code
+from inkling.code import list_files, read_file, search_code
 from inkling.tools import AnalystDeps
 from tests.test_finding import APP, SIGNAL, finding
 
@@ -65,6 +66,42 @@ def context(code: Path | None) -> RunContext[AnalystDeps]:
     return cast(
         RunContext[AnalystDeps], SimpleNamespace(deps=AnalystDeps(db=cast(asyncpg.Pool, None), code=code))
     )
+
+
+async def test_list_shows_the_files_and_skips_what_it_should(code: Path) -> None:
+    assert await list_files(context(code)) == (
+        "3 files in the app's code.\nlogo.png\nsrc/export.ts\nsrc/secretariat.ts"
+    )
+    assert await list_files(context(code), "src/") == "2 files in src.\nsrc/export.ts\nsrc/secretariat.ts"
+
+
+async def test_a_big_folder_is_listed_one_level_deep(code: Path) -> None:
+    (code / "src" / "pages").mkdir()
+    for number in range(200):
+        (code / "src" / "pages" / f"{number}.ts").write_text("")
+
+    assert await list_files(context(code)) == (
+        "203 files in the app's code, shown one level deep.\nlogo.png\nsrc/ (202 files)"
+    )
+    assert await list_files(context(code), "src") == (
+        "202 files in src, shown one level deep.\nsrc/export.ts\nsrc/pages/ (200 files)\nsrc/secretariat.ts"
+    )
+
+
+@pytest.mark.parametrize(
+    ("folder", "said"),
+    [
+        ("..", "is outside the app's code"),
+        ("/etc", "is outside the app's code"),
+        ("node_modules", "a folder that's skipped"),
+        (".git", "a folder that's skipped"),
+        ("lib", "There's no folder lib"),
+        ("src/export.ts", "There's no folder src/export.ts"),
+    ],
+)
+async def test_list_refuses_what_it_shouldnt_show(code: Path, folder: str, said: str) -> None:
+    with pytest.raises(ModelRetry, match=said):
+        await list_files(context(code), folder)
 
 
 async def test_search_finds_the_code_and_skips_what_it_should(code: Path) -> None:
@@ -173,7 +210,10 @@ def test_the_code_tools_are_offered_only_with_code(code: Path) -> None:
     agent.run_sync("?", deps=AnalystDeps(db=cast(asyncpg.Pool, None)))
     agent.run_sync("?", deps=AnalystDeps(db=cast(asyncpg.Pool, None), code=code))
 
-    assert offered == [["query_events"], ["query_events", "search_code", "read_file"]]
+    assert offered == [
+        ["query_events"],
+        ["query_events", "list_files", "search_code", "read_file", "recent_changes"],
+    ]
 
 
 def looking_at_code(*submissions: dict[str, Any]) -> FunctionModel:
