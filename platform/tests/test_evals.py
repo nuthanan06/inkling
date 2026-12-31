@@ -132,6 +132,10 @@ async def test_the_false_alarm_is_the_holidays_and_nothing_else(database: Databa
 
     assert len(holidays) == len(HOLIDAYS) and min(holidays) >= 1
     assert sum(holidays) / len(HOLIDAYS) < 0.5 * sum(weekdays) / len(weekdays)
+    # The signal's own numbers.
+    before = [r["sign_ins"] for r in rows if r["day"] < min(HOLIDAYS)]
+    assert "about 2 a day" in case.signal.summary and round(sum(holidays) / len(holidays)) == 2
+    assert "about 7 a day before" in case.signal.summary and round(sum(before) / len(before)) == 7
     # And against the same days a week before, which had a weekend in them too.
     week_before = [r["sign_ins"] for r in rows if r["day"] + timedelta(days=7) in HOLIDAYS]
     assert sum(holidays) < 0.5 * sum(week_before)

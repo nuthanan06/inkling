@@ -245,7 +245,7 @@ CASES = (
     Case(
         name="holiday",
         signal=Signal(
-            summary="Sign-ins fell by more than half from Dec 24 to Dec 27.",
+            summary="Sign-ins averaged about 2 a day from Dec 24 to Dec 27, down from about 7 a day before.",
             sql=(
                 f"SELECT {_DAY}, count(*) AS sign_ins FROM analyst_events "
                 "WHERE name = 'login_succeeded' GROUP BY 1 ORDER BY 1"
