@@ -49,6 +49,8 @@ def finding(**changes: Any) -> dict[str, Any]:
         "explanation": "The export endpoint returns 500.",
         "evidence": [{"claim": "There are 3 events.", "sql": COUNT, "numbers": [3]}],
         "evidence_against": "Not one user: three users saw it.",
+        "code": [],
+        "missing": None,
         **changes,
     }
 
@@ -225,5 +227,9 @@ def test_claude_is_offered_submit_finding_without_being_forced(monkeypatch: pyte
     # Strict: the API holds Claude to the schema.
     assert body["tools"][1]["strict"] is True
     assert body["tools"][1]["input_schema"]["additionalProperties"] is False
+    # Strict mode only insists on required fields, so all of them are, with the lists before the long text.
+    schema = body["tools"][1]["input_schema"]
+    assert schema["required"] == list(schema["properties"])
+    assert schema["required"][:3] == ["verdict", "evidence", "code"]
     # Claude Opus 5.5 refuses a forced tool_choice, so the model is left to choose.
     assert body.get("tool_choice", {"type": "auto"})["type"] == "auto"

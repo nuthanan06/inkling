@@ -62,6 +62,8 @@ class CodeRef(BaseModel):
 class Finding(BaseModel):
     """The analyst's answer to a signal: whether it's real, why, and what shows it."""
 
+    # Every field is required, those that can be empty too: strict mode only makes a model send required
+    # fields, and small ones forgot the evidence. The lists come before the long text for the same reason.
     model_config = ConfigDict(extra="forbid")
 
     verdict: Verdict = Field(
@@ -71,6 +73,14 @@ class Finding(BaseModel):
             "can't settle it either way."
         )
     )
+    evidence: list[Evidence] = Field(
+        description="The queries the finding rests on, the signal's own included."
+    )
+    code: list[CodeRef] = Field(
+        description=(
+            'Where in the code the cause is. A "real" finding needs at least one, when the run has code.'
+        ),
+    )
     summary: str = Field(min_length=1, description="The finding, in a sentence.")
     scope: str = Field(
         min_length=1, description="Where it happens and where it doesn't: pages, versions, users and time."
@@ -79,22 +89,12 @@ class Finding(BaseModel):
         min_length=1,
         description="The cause if it's real, the boring cause if it isn't, or why the events can't tell.",
     )
-    evidence: list[Evidence] = Field(
-        default_factory=list, description="The queries the finding rests on, the signal's own included."
-    )
     evidence_against: str = Field(
         min_length=1,
         description="What you checked that could have shown your explanation wrong, and what it showed.",
     )
-    code: list[CodeRef] = Field(
-        default_factory=list,
-        description=(
-            'Where in the code the cause is. A "real" finding needs at least one, when the run has code.'
-        ),
-    )
     missing: str | None = Field(
-        default=None,
-        description='For "missing_data": the event or property that would settle it. Otherwise leave it out.',
+        description='For "missing_data": the event or property that would settle it. Otherwise null.',
     )
 
     @model_validator(mode="after")

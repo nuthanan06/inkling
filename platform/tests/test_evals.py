@@ -214,6 +214,7 @@ def analyst(verdicts: Mapping[str, str]) -> FunctionModel:
             "code": [{"path": case.code_path or "server/auth.py", "line": 1, "why": "w"}]
             if verdict == "real"
             else [],
+            "missing": "m" if verdict == "missing_data" else None,
         }
         return ModelResponse(parts=[ToolCallPart("submit_finding", finding)])
 

@@ -105,7 +105,10 @@ The analyst reruns the query, narrows it down, looks for evidence against its ow
 | `summary`, `scope`, `explanation` | The finding in a sentence; where it happens and where it doesn't; the cause |
 | `evidence` | The queries it rests on, each with its claim and the numbers from its result |
 | `evidence_against` | What it checked that could have shown it wrong, and what that showed |
-| `missing` | For `missing_data`: the event or property that would settle it |
+| `code` | Where in the code the cause is: file, line and why |
+| `missing` | For `missing_data`: the event or property that would settle it; otherwise null |
+
+Every field is required, even those that can be empty: strict mode only makes Claude send required fields.
 
 A finding that doesn't fit goes back to the model with the reason, up to 3 times in a row. Two checks:
 
