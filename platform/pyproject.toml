@@ -8,6 +8,11 @@ dependencies = [
     "pydantic-ai-slim[anthropic]>=2.85",
 ]
 
+[project.optional-dependencies]
+# Claude is the default. For another provider, install its extra: uv sync --extra openai
+openai = ["pydantic-ai-slim[openai]>=2.85"]
+google = ["pydantic-ai-slim[google]>=2.85"]
+
 [project.scripts]
 inkling = "inkling.__main__:main"
 

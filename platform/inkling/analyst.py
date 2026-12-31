@@ -2,24 +2,25 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from anthropic import AsyncAnthropic
 from pydantic_ai import Agent, Tool
-from pydantic_ai.models import Model
+from pydantic_ai.models import Model, infer_model
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.providers.anthropic import AnthropicProvider
+from pydantic_ai.settings import ModelSettings
 
 from inkling.tools import QUERY_RETRIES, AnalystDeps, query_events
 
 MODEL_NAME = "claude-opus-5-5"
 
-INSTRUCTIONS = """\
-You are inkling's analyst. Inkling collects product analytics events from an app and looks for things \
-that are broken. You answer questions about the app and how people use it.
+PLATFORM = Path(__file__).resolve().parents[1]
+INSTRUCTIONS = (Path(__file__).with_name("prompt.md")).read_text().strip()
+"""The analyst's own instructions, from prompt.md beside this file."""
+INKLING_MD = PLATFORM / "inkling.md"
+"""What inkling is, its agents and their rules: the same for every app."""
 
-Answer from the events: query them with query_events, and say which numbers you found and how. If the \
-events can't answer a question, say what's missing rather than guessing, and never make up numbers. \
-The app is described below; it says what each event means and what's normal.\
-"""
 
 SETTINGS = AnthropicModelSettings(
     # Claude Opus 5.5 defaults to medium; working out what the data says is worth more thought.
@@ -34,6 +35,10 @@ SETTINGS = AnthropicModelSettings(
 )
 
 
+OTHER_SETTINGS = ModelSettings(max_tokens=16_000)
+"""For models other than Claude: the settings above are Claude's own, and another API would refuse them."""
+
+
 def claude(model_name: str = MODEL_NAME) -> AnthropicModel:
     """Claude, with credentials found the way the Anthropic SDK finds them.
 
@@ -43,13 +48,34 @@ def claude(model_name: str = MODEL_NAME) -> AnthropicModel:
     return AnthropicModel(model_name, provider=AnthropicProvider(anthropic_client=AsyncAnthropic()))
 
 
-def build_analyst(context: str, model: Model | None = None) -> Agent[AnalystDeps, str]:
-    """The analyst agent. `context` is the app's inkling.md. Tests pass a scripted model."""
+def model_named(name: str | None) -> Model:
+    """A model from a Pydantic AI name such as `openai:gpt-6.3-astra`; Claude when there's none.
+
+    Claude, by any `anthropic:` name, gets the client above, so `ant auth login` works too. Others
+    need their extra installed (`uv sync --extra openai`) and their own key, e.g. OPENAI_API_KEY.
+    Raises pydantic_ai.exceptions.UserError for a name or provider it doesn't know.
+    """
+    if not name:
+        return claude()
+    if name.startswith("anthropic:"):
+        return claude(name.removeprefix("anthropic:"))
+    return infer_model(name)
+
+
+def instructions_for(app: str) -> str:
+    """prompt.md, then inkling.md in <inkling>, then the app's own file (e.g. apps/ssicsim.md) in <app>."""
+    inkling = INKLING_MD.read_text().strip()
+    return f"{INSTRUCTIONS}\n\n<inkling>\n{inkling}\n</inkling>\n\n<app>\n{app.strip()}\n</app>"
+
+
+def build_analyst(app: str, model: Model | None = None) -> Agent[AnalystDeps, str]:
+    """The analyst agent. `app` is the app's file, such as apps/ssicsim.md. Tests pass a scripted model."""
+    chosen = model if model is not None else claude()
     return Agent(
-        model if model is not None else claude(),
+        chosen,
         name="analyst",
         deps_type=AnalystDeps,
-        instructions=f"{INSTRUCTIONS}\n\n<app>\n{context.strip()}\n</app>",
-        model_settings=SETTINGS,
+        instructions=instructions_for(app),
+        model_settings=SETTINGS if isinstance(chosen, AnthropicModel) else OTHER_SETTINGS,
         tools=[Tool(query_events, max_retries=QUERY_RETRIES)],
     )

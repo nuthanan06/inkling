@@ -1,4 +1,4 @@
-"""The seed script's events: valid for the contract, and exactly the events inkling.md describes."""
+"""The seed script's events: valid for the contract, and exactly the events apps/ssicsim.md describes."""
 
 from __future__ import annotations
 
@@ -41,9 +41,11 @@ def test_every_event_is_valid_for_the_contract() -> None:
     assert problems == []
 
 
-def test_the_events_are_the_ones_inkling_md_lists() -> None:
+def test_the_events_are_the_ones_the_app_file_lists() -> None:
     listed = set(
-        re.findall(r"^\| `([a-z_]+)` \| (?:browser|server) \|", (ROOT / "inkling.md").read_text(), re.M)
+        re.findall(
+            r"^\| `([a-z_]+)` \| (?:client|server) \|", (ROOT / "apps" / "ssicsim.md").read_text(), re.M
+        )
     )
 
     sent = {event["name"] for event in EVENTS}

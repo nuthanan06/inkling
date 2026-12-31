@@ -9,7 +9,9 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
 | `inkling/__main__.py` | The command line: `inkling ask` and `inkling setup-analyst` |
-| `inkling.md` | What the agents know about the app beyond its events: its goals, key flows, events and what's normal. For now, the SSICSIM admin portal |
+| `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
+| `inkling/prompt.md` | The analyst's own instructions |
+| `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events, what's normal and its targets. For now, the SSICSIM admin portal |
 | `scripts/seed_portal_events.py` | Two weeks of normal portal use, sent through a collector |
 
 ## Asking a question
@@ -33,14 +35,16 @@ export ANALYST_DATABASE_URL=postgresql://inkling_analyst_ssicsim@localhost/inkli
 uv run inkling ask "How long does the delegates table take to load, and is that normal?"
 ```
 
-`ask` reads `./inkling.md` for the app's context; pass `--context` for another file. It prints every step of the loop as it happens: what the model thinks (a summary), what it says, each query it runs and what came back, and the tokens each step used:
+The analyst's instructions are `inkling/prompt.md`, then `inkling.md` in `<inkling>`, then the app's file in `<app>`: `apps/ssicsim.md` unless you pass `--context`.
+
+`ask` prints every step of the loop as it happens: what the model thinks (a summary), what it says, each query it runs and what came back, and the tokens each step used:
 
 ```text
 ── Question
   How long do the tables take to load?
 ── Step 1 · 4,812 tokens in, 211 out
   thinks:
-    Compare load times per table with inkling.md's 300-900 ms.
+    Compare load times per table with apps/ssicsim.md's 300-900 ms.
   calls query_events:
     SELECT properties->>'query' AS query, count(*) AS loads, …
   query_events returned:
@@ -63,6 +67,18 @@ A tool's result is cut to 12 lines in print; the model gets all of it.
 - **Errors it can't fix stop the run.** If the database is down or a connection is lost, the run stops at once, and the model isn't asked about it. The same goes for an error from the model's API, such as a bad key.
 
 `ask` exits with 0 after an answer, 1 when the run stopped without one, and 2 for a usage mistake such as a missing `ANALYST_DATABASE_URL`. Claude is reached with the Anthropic SDK's own credentials: a sign-in from Anthropic's CLI (`ant auth login`), or `ANTHROPIC_API_KEY`.
+
+### Another model
+
+Claude Opus 5.5 is the default, and what the request settings below are tuned for. Any model Pydantic AI supports works too: install its provider's extra, set its key, and name it with `--model` or `INKLING_MODEL`.
+
+```sh
+uv sync --extra openai          # or --extra google
+export OPENAI_API_KEY=…
+uv run inkling ask "Which pages get the most views?" --model openai:gpt-6.3-astra
+```
+
+Models other than Claude get none of Claude's settings (effort, refusal fallbacks, summarized thinking), since another API would refuse them; only the 16,000-token output cap carries over. Another Claude is `--model anthropic:claude-sonnet-5-5`.
 
 ## What the analyst can and can't do with the database
 
@@ -88,7 +104,7 @@ The role has no password, which is enough on a database that trusts local connec
 TEST_DATABASE_URL=postgresql://localhost/postgres uv run pytest
 ```
 
-The database tests make a database of their own with the collector's real migrations and two analyst roles, and drop all of it after. Without `TEST_DATABASE_URL` they're skipped (CI requires it). The seed test checks every seeded event against the event schema, and that the seed sends exactly the events `inkling.md` lists.
+The database tests make a database of their own with the collector's real migrations and two analyst roles, and drop all of it after. Without `TEST_DATABASE_URL` they're skipped (CI requires it). The seed test checks every seeded event against the event schema, and that the seed sends exactly the events `apps/ssicsim.md` lists.
 
 The tests use Pydantic AI's scripted models (`TestModel`, `FunctionModel`), and `tests/conftest.py` blocks real model requests, so they never call Claude or cost anything. One test builds a real Claude request on a fake transport, to check what would be sent.
 

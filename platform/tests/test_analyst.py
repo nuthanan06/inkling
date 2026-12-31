@@ -23,12 +23,12 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from inkling.__main__ import main
-from inkling.analyst import INSTRUCTIONS, MODEL_NAME, build_analyst, claude
+from inkling.analyst import INKLING_MD, INSTRUCTIONS, MODEL_NAME, SETTINGS, build_analyst, claude, model_named
 from inkling.tools import AnalystDeps
 from tests.conftest import Database
 
 CONTEXT = "# Test app\n\nPeople export delegates."
-INKLING_MD = Path(__file__).resolve().parents[1] / "inkling.md"
+SSICSIM_MD = Path(__file__).resolve().parents[1] / "apps" / "ssicsim.md"
 # For runs whose model never calls a tool, so nothing touches the database.
 NO_DATABASE = AnalystDeps(db=cast(asyncpg.Pool, None))
 
@@ -61,23 +61,27 @@ def test_each_request_carries_the_instructions_the_app_and_the_tool() -> None:
     build_analyst(CONTEXT, FunctionModel(answer)).run_sync("Anything broken?", deps=NO_DATABASE)
 
     [info] = seen
-    assert info.instructions == f"{INSTRUCTIONS}\n\n<app>\n{CONTEXT}\n</app>"
+    # The analyst's prompt, what inkling is, then the app, each in its own tags.
+    inkling_md = INKLING_MD.read_text().strip()
+    assert (
+        info.instructions
+        == f"{INSTRUCTIONS}\n\n<inkling>\n{inkling_md}\n</inkling>\n\n<app>\n{CONTEXT}\n</app>"
+    )
     [tool] = info.function_tools
     assert tool.name == "query_events"
     assert "analyst_events" in (tool.description or "")
     assert list(tool.parameters_json_schema["properties"]) == ["sql"]
-    settings = dict(info.model_settings or {})
-    assert settings["anthropic_effort"] == "high"
-    assert settings["anthropic_thinking_display"] == "summarized"
-    assert settings["extra_body"] == {"fallbacks": "default"}
-    assert settings["anthropic_betas"] == ["server-side-fallback-2026-07-01"]
+    # Not Claude, so none of Claude's own settings: another API would refuse them.
+    assert dict(info.model_settings or {}) == {"max_tokens": 16_000}
 
 
-def test_inkling_md_is_what_ask_reads_by_default() -> None:
-    text = INKLING_MD.read_text()
-
-    assert text.startswith("# SSICSIM admin portal")
-    assert "## What's normal" in text
+def test_the_three_files_say_what_they_should() -> None:
+    assert INSTRUCTIONS.startswith("You are inkling's analyst.")
+    assert INKLING_MD.read_text().startswith("# inkling\n")
+    assert "## The agents" in INKLING_MD.read_text()
+    # What ask reads by default: the app's own file, not inkling's.
+    assert SSICSIM_MD.read_text().startswith("# SSICSIM admin portal")
+    assert "## What's normal" in SSICSIM_MD.read_text()
 
 
 @pytest.mark.anyio
@@ -142,7 +146,7 @@ def test_ask_answers_from_the_database(
     database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     questions: list[str] = []
-    context = tmp_path / "inkling.md"
+    context = tmp_path / "app.md"
     context.write_text(CONTEXT)
     monkeypatch.setenv("ANALYST_DATABASE_URL", database.analyst_url)
 
@@ -176,7 +180,7 @@ def test_ask_needs_the_context_file(
     monkeypatch.setenv("ANALYST_DATABASE_URL", "postgresql://nobody@localhost/none")
 
     assert main(["ask", "Anything?", "--context", str(tmp_path / "missing.md")]) == 2
-    assert "Can't read the app's context" in capsys.readouterr().err
+    assert "Can't read the app's file" in capsys.readouterr().err
 
 
 def test_setup_needs_an_admin_database(
@@ -199,7 +203,7 @@ def test_ask_needs_a_question(capsys: pytest.CaptureFixture[str]) -> None:
 def test_ask_exits_1_when_the_run_stops_without_an_answer(
     database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    context = tmp_path / "inkling.md"
+    context = tmp_path / "app.md"
     context.write_text(CONTEXT)
     monkeypatch.setenv("ANALYST_DATABASE_URL", database.analyst_url)
     never_answers = FunctionModel(
@@ -215,7 +219,7 @@ def test_ask_exits_1_when_the_run_stops_without_an_answer(
 def test_ask_says_when_the_database_cant_be_reached(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    context = tmp_path / "inkling.md"
+    context = tmp_path / "app.md"
     context.write_text(CONTEXT)
     monkeypatch.setenv("ANALYST_DATABASE_URL", "postgresql://nobody@127.0.0.1:1/none")
 
@@ -229,3 +233,47 @@ def test_max_steps_must_be_at_least_1(capsys: pytest.CaptureFixture[str]) -> Non
 
     assert exit_.value.code == 2
     assert "--max-steps must be at least 1" in capsys.readouterr().err
+
+
+def test_claude_gets_its_own_settings() -> None:
+    agent = build_analyst(CONTEXT, claude())
+
+    assert agent.model_settings == SETTINGS
+
+
+def test_a_model_is_picked_by_its_pydantic_ai_name() -> None:
+    default, sonnet = model_named(None), model_named("anthropic:claude-sonnet-5-5")
+
+    assert isinstance(default, AnthropicModel) and default.model_name == MODEL_NAME
+    assert isinstance(sonnet, AnthropicModel) and sonnet.model_name == "claude-sonnet-5-5"
+    assert model_named("test").system == "test"
+
+
+@pytest.mark.parametrize(
+    ("name", "said"),
+    [
+        ("nonsense", "Can't use the model 'nonsense': Unknown model: nonsense"),
+        ("openai:gpt-6.3-astra", "'openai:gpt-6.3-astra' needs its extra installed: uv sync --extra openai"),
+    ],
+)
+def test_ask_says_when_a_model_cant_be_used(name: str, said: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["ask", "?", "--model", name]) == 2
+    assert said in capsys.readouterr().err
+
+
+def test_inkling_model_picks_the_default_model(
+    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    context = tmp_path / "app.md"
+    context.write_text(CONTEXT)
+    monkeypatch.setenv("ANALYST_DATABASE_URL", database.analyst_url)
+    # Pydantic AI's TestModel: no network. It calls every tool with placeholder arguments, so its
+    # SQL is "a", which fails until the retries run out. That it got that far shows it was picked.
+    monkeypatch.setenv("INKLING_MODEL", "test")
+
+    assert main(["ask", "?", "--context", str(context)]) == 1
+    printed = capsys.readouterr().out
+    assert (
+        "  calls query_events:\n    a\n  query_events needs another try:\n"
+        '    Postgres refused the query: syntax error at or near "a"' in printed
+    )
