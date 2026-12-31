@@ -49,7 +49,7 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         command.add_argument(
             "--code",
             type=Path,
-            help="The app's code, for search_code and read_file. Without it the analyst sees only events.",
+            help="The app's code, for the analyst to look at. Without it the analyst sees only events.",
         )
         command.add_argument(
             "--model",

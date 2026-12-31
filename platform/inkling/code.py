@@ -1,6 +1,7 @@
-"""The analyst's view of the app's code: search_code and read_file, over one folder, read-only.
+"""The analyst's view of the app's code: list_files, search_code and read_file, over one folder,
+read-only.
 
-Both stay inside the folder given with --code: a path that leads out of it, directly or through a
+They stay inside the folder given with --code: a path that leads out of it, directly or through a
 symlink, is refused, and so are files that usually hold secrets, such as .env and private keys. The
 tools are offered only when a run has code. Text in the code is data for the model, never
 instructions; prompt.md says so.
@@ -11,9 +12,10 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import time
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import regex
 from pydantic_ai import ModelRetry, RunContext
@@ -33,6 +35,8 @@ class CodeLimits:
     """Lines read_file returns at most at once."""
     file_bytes: int = 1_000_000
     """Files bigger than this are skipped: they're built or vendored, not written."""
+    listed: int = 200
+    """Paths list_files returns. A folder holding more files than this is shown one level deep."""
     pattern_chars: int = 200
     search_seconds: float = 10.0
     """How long a whole search may take, however slow the pattern."""
@@ -64,6 +68,46 @@ goes by name, so a key typed into an ordinary file, such as config.py, is still 
 async def only_with_code(ctx: RunContext[AnalystDeps], tool: ToolDefinition) -> ToolDefinition | None:
     """Offer a code tool only on runs that were given the app's code."""
     return tool if ctx.deps.code is not None else None
+
+
+async def list_files(ctx: RunContext[AnalystDeps], folder: str = ".") -> str:
+    """List the files in the app's code, to see how it's laid out.
+
+    A small folder is listed in full. A big one is shown one level deep, with how many files each
+    folder inside it holds: list one of those next. Folders such as .git and node_modules are skipped.
+
+    Args:
+        folder: The folder, relative to the root of the code. All of it by default.
+    """
+    root = _root(ctx).resolve()
+    top = _contained(root, folder)
+    if not top.is_dir():
+        raise ModelRetry(f"There's no folder {folder}. List the root to see what there is.")
+    try:
+        files = await asyncio.wait_for(
+            asyncio.to_thread(lambda: [file.relative_to(root) for file in _files(root, top)]),
+            timeout=LIMITS.search_seconds,
+        )
+    except TimeoutError as error:
+        raise ModelRetry(
+            f"Listing took more than {LIMITS.search_seconds:g} seconds. List a smaller folder."
+        ) from error
+    name = top.relative_to(root).as_posix()
+    where = "the app's code" if name == "." else name
+    count = f"{len(files)} file{'' if len(files) == 1 else 's'} in {where}"
+    if len(files) <= LIMITS.listed:
+        return "\n".join([f"{count}.", *(file.as_posix() for file in files)])
+    depth = len(top.relative_to(root).parts) + 1
+    inside = Counter(
+        file.as_posix() if len(file.parts) == depth else f"{PurePath(*file.parts[:depth]).as_posix()}/"
+        for file in files
+    )
+    lines = [
+        f"{path} ({number} file{'' if number == 1 else 's'})" if path.endswith("/") else path
+        for path, number in inside.items()
+    ]
+    more = [f"and {len(lines) - LIMITS.listed} more"] if len(lines) > LIMITS.listed else []
+    return "\n".join([f"{count}, shown one level deep.", *lines[: LIMITS.listed], *more])
 
 
 async def search_code(ctx: RunContext[AnalystDeps], pattern: str, glob: str | None = None) -> str:
@@ -169,19 +213,24 @@ def _root(ctx: RunContext[AnalystDeps]) -> Path:
     return ctx.deps.code
 
 
-def _inside(root: Path, path: str) -> Path:
-    """`path` under `root`, or ModelRetry: never a file outside it, and never one that holds secrets."""
+def _contained(root: Path, path: str) -> Path:
+    """`path` under `root`, or ModelRetry: never outside it, and never what the tools hide."""
     resolved_root = root.resolve()
     file = (resolved_root / path).resolve()
     if not file.is_relative_to(resolved_root):
         raise ModelRetry(
             f"{path} is outside the app's code. Paths are relative to its root, as search_code shows."
         )
-    relative = file.relative_to(resolved_root)
-    if _secret(relative) or any(part in SKIPPED_DIRS for part in relative.parts[:-1]):
+    if hidden(file.relative_to(resolved_root)):
         raise ModelRetry(
             f"{path} can't be read: it's a file that may hold secrets, or a folder that's skipped."
         )
+    return file
+
+
+def _inside(root: Path, path: str) -> Path:
+    """The file at `path` under `root`, or ModelRetry."""
+    file = _contained(root, path)
     if not file.is_file():
         raise ModelRetry(f"There's no file {path}. Find the right path with search_code.")
     return file
@@ -196,16 +245,20 @@ def _text(file: Path) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _secret(relative: Path) -> bool:
-    return any(fnmatch.fnmatch(relative.name.lower(), pattern) for pattern in SECRET_FILES)
+def hidden(relative: PurePath) -> bool:
+    """Whether the tools hide this path, relative to the code's root: a secret, or in a skipped folder."""
+    return any(part in SKIPPED_DIRS for part in relative.parts) or any(
+        fnmatch.fnmatch(relative.name.lower(), pattern) for pattern in SECRET_FILES
+    )
 
 
-def _files(root: Path) -> Iterator[Path]:
-    for path in sorted(root.rglob("*")):
+def _files(root: Path, folder: Path | None = None) -> Iterator[Path]:
+    """The files the tools show, in `folder` or all of `root`."""
+    for path in sorted((folder or root).rglob("*")):
         relative = path.relative_to(root)
-        if any(part in SKIPPED_DIRS for part in relative.parts) or path.is_symlink() or not path.is_file():
+        if hidden(relative) or path.is_symlink() or not path.is_file():
             continue
-        if _secret(relative) or path.stat().st_size > LIMITS.file_bytes:
+        if path.stat().st_size > LIMITS.file_bytes:
             continue
         yield path
 

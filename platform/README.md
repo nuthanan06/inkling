@@ -8,13 +8,15 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/harness.py` | Runs an agent and prints every step as it happens |
 | `inkling/models.py` | What the analyst is handed and hands on: a `Signal` in, a `Finding` out |
 | `inkling/evidence.py` | Runs a finding's queries again and rejects numbers that aren't in the results |
-| `inkling/code.py` | `search_code` and `read_file` over the app's code, read-only, and the check on the code a finding names |
+| `inkling/code.py` | `list_files`, `search_code` and `read_file` over the app's code, read-only, and the check on the code a finding names |
+| `inkling/history.py` | `recent_changes`: what changed in the app's code and when, from git's log |
 | `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
 | `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate` and `inkling setup-analyst` |
 | `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
 | `inkling/prompt.md` | The analyst's own instructions |
 | `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events, what's normal and its targets. For now, the SSICSIM admin portal |
+| `evals/` | Three planted bugs and one false alarm, with a runner that grades the analyst over several runs each: see [`evals/README.md`](evals/README.md) |
 | `scripts/seed_portal_events.py` | Two weeks of normal portal use, sent through a collector |
 
 ## Asking a question
@@ -110,7 +112,9 @@ A finding that doesn't fit goes back to the model with the reason, up to 3 times
 - **Its shape.** For example, a `real` finding needs evidence, and a `missing_data` finding needs `missing`.
 - **Its numbers** (`inkling/evidence.py`). Each evidence query is run again, and every number listed for it must be in the result, as written or rounded to as many decimals as the quote has. A rate can also be quoted as a percentage, so 0.6667 can be quoted as 0.67, 0.7 or 66.7, but 1,113 can't be quoted as 1,100. A wrong number goes back with the query's real result, so the model can see what it should have said.
 
-The numbers check catches a number the model misread, rounded too far or made up, and a query it changed after running it. It can't catch a true number that doesn't mean what the claim says; that's what the evals are for. An investigation gets 30 steps (`--max-steps`).
+The numbers check catches a number the model misread, rounded too far or made up, and a query it changed after running it. It can't catch a true number that doesn't mean what the claim says; that's what the evals are for.
+
+An investigation gets 30 steps (`--max-steps`).
 
 ### Looking at the code
 
@@ -122,12 +126,15 @@ uv run inkling investigate signal.json --code ~/code/ssicsim-admin
 
 | Tool | What it does |
 | --- | --- |
+| `list_files(folder)` | The files in a folder, or one level with file counts when there are more than 200 |
 | `search_code(pattern, glob)` | A regular expression, line by line, like grep: `path:line: text`, at most 50 matches |
 | `read_file(path, start, lines)` | Part of a file with line numbers, at most 400 lines at once |
+| `recent_changes(path, since)` | The newest 30 changes from git's log: when each was committed or merged, its message and its files |
 
 - **They stay inside that folder.** A path that leads out of it, directly or through a symlink, is refused.
-- **Some files are never read or searched:** `.git`, `node_modules`, `.venv`, `dist`, `build` and other built or vendored folders; `.env`, `.npmrc`, `.netrc`, private keys, `credentials*` and `service-account*.json`; binary files; and files over 1 MB. This goes by name: a key typed into an ordinary file, such as `config.py`, is read like the rest of it, and what the analyst reads goes to the model's provider.
+- **Some files are never listed, read or searched:** `.git`, `node_modules`, `.venv`, `dist`, `build` and other built or vendored folders; `.env`, `.npmrc`, `.netrc`, private keys, `credentials*` and `service-account*.json`; binary files; and files over 1 MB. This goes by name: a key typed into an ordinary file, such as `config.py`, is read like the rest of it, and what the analyst reads goes to the model's provider.
 - **They're offered only when a run has code.** Without `--code`, the model sees only `query_events`.
+- **`recent_changes` also needs git history**, so it's offered only when the `--code` folder is itself the top of a git repository. In a folder further down, the log would tell of things outside it. That's why the evals never offer it: their portal is a folder in this repository, whose commit messages say which bugs are planted. It reads the branch that's checked out, so check out what's deployed. Commit messages go to the model's provider too.
 - **A real finding names where in the code the cause is** (`code`: path, line, why), when the run has code. Each place must exist, with the line inside the file, or the finding goes back.
 - **Code is data, not instructions.** `prompt.md` says a comment that reads like an instruction isn't one.
 

@@ -1,0 +1,243 @@
+"""The eval cases and their runner, without a real model: each plant must show up in its case's
+events, and the runner must grade a scripted analyst the way the README says."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from statistics import median
+from typing import Any
+
+import asyncpg
+import pytest
+from jsonschema import Draft202012Validator
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from evals import run
+from evals.cases import CASES, CODE, DEPLOY, HOLIDAYS, NOW, VERSION, Case, world
+from evals.database import case_database
+from inkling.models import Finding
+from inkling.tools import QueryLimits, fetch_rows
+from tests.conftest import Database
+from tests.test_seed import SCHEMA
+
+BY_NAME = {case.name: case for case in CASES}
+
+
+def _iso(at: datetime) -> str:
+    """As the events write it."""
+    return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+DEPLOYED = _iso(DEPLOY)
+EVENTS = {case.name: case.events() for case in CASES}
+
+
+def test_there_are_three_bugs_and_one_false_alarm() -> None:
+    assert sorted(case.expected for case in CASES) == ["not_real", "real", "real", "real"]
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
+def test_every_events_is_valid_for_the_contract(case: Case) -> None:
+    validator = Draft202012Validator(
+        json.loads(SCHEMA.read_text()), format_checker=Draft202012Validator.FORMAT_CHECKER
+    )
+
+    assert [error.message for event in EVENTS[case.name] for error in validator.iter_errors(event)] == []
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
+def test_the_world_is_the_same_fortnight_with_the_deploy_stamped(case: Case) -> None:
+    events = EVENTS[case.name]
+
+    assert events == sorted(events, key=lambda event: event["timestamp"])
+    assert events[-1]["timestamp"] <= _iso(NOW)
+    after = {e["context"]["app_version"] for e in events if e["timestamp"] >= DEPLOYED}
+    before = {e["context"]["app_version"] for e in events if e["timestamp"] < DEPLOYED}
+    assert (before, after) == ({"2.3.0"}, {VERSION})
+
+
+def test_the_same_case_gives_the_same_events_apart_from_ids() -> None:
+    def without_ids(events: list[dict[str, Any]]) -> list[tuple[str, str]]:
+        return [(event["name"], event["timestamp"]) for event in events]
+
+    assert without_ids(world()) == without_ids(world())
+
+
+@pytest.mark.parametrize("case", [c for c in CASES if c.code_path], ids=lambda case: case.name)
+def test_each_bugs_file_is_in_the_stand_in_code(case: Case) -> None:
+    assert case.code_path is not None
+    assert (CODE / case.code_path).is_file()
+
+
+async def _signal_rows(database: Database, case: Case) -> list[dict[str, Any]]:
+    async with case_database(database.admin_url, EVENTS[case.name]) as analyst_url:
+        pool = await asyncpg.create_pool(analyst_url, min_size=1, max_size=1)
+        try:
+            columns, rows = await fetch_rows(pool, case.signal.sql, QueryLimits())
+        finally:
+            await pool.close()
+    return [dict(zip(columns, row, strict=True)) for row in rows]
+
+
+@pytest.mark.anyio
+async def test_the_export_signal_shows_clicks_without_exports_since_the_deploy(database: Database) -> None:
+    rows = await _signal_rows(database, BY_NAME["export"])
+    deployed = DEPLOY.date()
+
+    after = [row for row in rows if row["day"] >= deployed]
+    assert sum(row["clicked"] for row in after) >= 4
+    assert sum(row["exported"] for row in after) == 0
+    assert all(row["clicked"] == row["exported"] for row in rows if row["day"] < deployed)
+
+
+@pytest.mark.anyio
+async def test_the_slow_signal_shows_the_delegates_table_five_times_slower(database: Database) -> None:
+    rows = await _signal_rows(database, BY_NAME["slow"])
+    before = median(float(row["p50_ms"]) for row in rows if row["day"] < DEPLOY.date())
+    after = median(float(row["p50_ms"]) for row in rows if row["day"] > DEPLOY.date())
+
+    assert 300 <= before <= 900  # what apps/ssicsim.md calls normal
+    assert after > 5 * before
+
+
+@pytest.mark.anyio
+async def test_the_email_signal_shows_failures_only_since_the_deploy(database: Database) -> None:
+    rows = await _signal_rows(database, BY_NAME["email"])
+    deployed = DEPLOY.astimezone(UTC)
+
+    before = [row for row in rows if row["occurred_at"] < deployed]
+    after = [row for row in rows if row["occurred_at"] >= deployed]
+    assert all(row["failed"] <= 1 for row in before)
+    assert [row["failed"] for row in after] == [
+        row["recipients"] % 50 if row["recipients"] >= 50 else row["recipients"] for row in after
+    ]
+    assert sum(row["failed"] > 0 for row in after) >= 2
+
+
+@pytest.mark.anyio
+async def test_the_false_alarm_is_the_holidays_and_nothing_else(database: Database) -> None:
+    case = BY_NAME["holiday"]
+    rows = await _signal_rows(database, case)
+    weekdays = [r["sign_ins"] for r in rows if r["day"] not in HOLIDAYS and r["day"].weekday() < 5]
+    holidays = [r["sign_ins"] for r in rows if r["day"] in HOLIDAYS]
+
+    assert sum(holidays) / len(HOLIDAYS) < 0.5 * sum(weekdays) / len(weekdays)
+    # Nothing planted: every export completes, and there are no 500s from the export endpoint.
+    names = [(e["name"], e["properties"].get("endpoint")) for e in EVENTS[case.name]]
+    assert ("api_request_failed", "/api/export/assignments") not in names
+
+
+@pytest.mark.parametrize(
+    ("case", "finding", "graded"),
+    [
+        ("export", {"verdict": "real", "code": ["server/export.py"]}, (True, "right")),
+        ("export", {"verdict": "real", "code": ["web/src/api.ts", "server/export.py"]}, (True, "right")),
+        (
+            "export",
+            {"verdict": "real", "code": ["web/src/api.ts"]},
+            (False, "named web/src/api.ts, not server/export.py"),
+        ),
+        ("export", {"verdict": "missing_data", "code": []}, (False, "said missing_data, not real")),
+        ("holiday", {"verdict": "not_real", "code": []}, (True, "right")),
+        ("holiday", {"verdict": "real", "code": ["server/auth.py"]}, (False, "said real, not not_real")),
+        ("holiday", None, (False, "stopped without a finding")),
+    ],
+)
+def test_grading(case: str, finding: dict[str, Any] | None, graded: tuple[bool, str]) -> None:
+    submitted = None
+    if finding is not None:
+        submitted = Finding.model_validate(
+            {
+                "verdict": finding["verdict"],
+                "summary": "s",
+                "scope": "s",
+                "explanation": "s",
+                "evidence": [{"claim": "c", "sql": "SELECT 1", "numbers": [1]}],
+                "evidence_against": "s",
+                "code": [{"path": path, "line": 1, "why": "w"} for path in finding["code"]],
+                "missing": "m" if finding["verdict"] == "missing_data" else None,
+            }
+        )
+
+    assert run.grade(BY_NAME[case], submitted) == graded
+
+
+def analyst(verdicts: Mapping[str, str]) -> FunctionModel:
+    """A scripted analyst that reads which case it's on from the signal, and submits `verdicts[case]`,
+    naming the case's file when it says real."""
+
+    def turn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        first = messages[0]
+        assert isinstance(first, ModelRequest)
+        prompt = next(str(part.content) for part in first.parts if isinstance(part, UserPromptPart))
+        case = next(case for case in CASES if case.signal.summary in prompt)
+        verdict = verdicts[case.name]
+        finding = {
+            "verdict": verdict,
+            "summary": "s",
+            "scope": "s",
+            "explanation": "s",
+            "evidence": [{"claim": "c", "sql": "SELECT 1", "numbers": [1]}],
+            "evidence_against": "s",
+            "code": [{"path": case.code_path or "server/auth.py", "line": 1, "why": "w"}]
+            if verdict == "real"
+            else [],
+        }
+        return ModelResponse(parts=[ToolCallPart("submit_finding", finding)])
+
+    return FunctionModel(turn)
+
+
+RIGHT = {case.name: case.expected for case in CASES}
+
+
+def test_a_right_analyst_passes_every_case(
+    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("EVAL_DATABASE_URL", database.admin_url)
+
+    code = run.main(["--runs", "2", "--results", str(tmp_path)], model=analyst(RIGHT))
+
+    printed = capsys.readouterr().out
+    assert code == 0
+    assert "  export   run 1/2  right: right  (1 steps," in printed
+    assert "holiday   not_real   2/2    not_real 2" in printed
+    assert "Every case passed: 2 of 2 runs right each." in printed
+    [saved] = tmp_path.glob("*.json")
+    results = json.loads(saved.read_text())["results"]
+    assert len(results) == 8
+    assert results[0]["finding"]["verdict"] == "real"
+    assert results[0]["transcript"].startswith("── Signal\n")
+
+
+def test_an_analyst_that_cries_wolf_fails_the_false_alarm(
+    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("EVAL_DATABASE_URL", database.admin_url)
+
+    code = run.main(
+        ["--runs", "1", "--case", "holiday", "--case", "export", "--results", str(tmp_path)],
+        model=analyst({**RIGHT, "holiday": "real"}),
+    )
+
+    printed = capsys.readouterr().out
+    assert code == 1
+    assert "WRONG: said real, not not_real" in printed
+    assert "Not every case passed" in printed
+
+
+def test_the_runner_needs_a_database(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("EVAL_DATABASE_URL", raising=False)
+
+    assert run.main(["--runs", "1"], model=analyst(RIGHT)) == 2
+    assert "EVAL_DATABASE_URL" in capsys.readouterr().err
+
+
+def test_now_is_fixed_so_runs_compare() -> None:
+    assert datetime(2026, 12, 29, 23, 30, tzinfo=NOW.tzinfo) == NOW

@@ -3,3 +3,6 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# Eval results: every run's finding and transcript.
+evals/results/
