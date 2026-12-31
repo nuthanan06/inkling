@@ -24,6 +24,8 @@ The app is described below; it says what each event means and what's normal.\
 SETTINGS = AnthropicModelSettings(
     # Claude Opus 5.5 defaults to medium; working out what the data says is worth more thought.
     anthropic_effort="high",
+    # A readable summary of the model's reasoning, so the harness can print it. It's empty by default.
+    anthropic_thinking_display="summarized",
     max_tokens=16_000,
     # If a request is refused, the API answers it with another model instead, picked for that kind of
     # refusal. Pydantic AI has no setting for this, so it goes into the request body.

@@ -12,6 +12,7 @@ from pathlib import Path
 import asyncpg
 from pydantic_ai.models import Model
 
+from inkling import harness
 from inkling.access import setup_analyst
 from inkling.analyst import build_analyst
 from inkling.tools import AnalystDeps
@@ -21,7 +22,7 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     parser = argparse.ArgumentParser(prog="inkling", description="Ask inkling's agents about your app.")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    ask = commands.add_parser("ask", help="Ask the analyst one question.")
+    ask = commands.add_parser("ask", help="Ask the analyst one question, and watch each step it takes.")
     ask.add_argument("question", help="What you want to know, in plain words.")
     ask.add_argument(
         "--context",
@@ -55,10 +56,9 @@ async def _ask(question: str, context_path: Path, model: Model | None) -> int:
         return 2
     pool = await asyncpg.create_pool(url, min_size=1, max_size=2)
     try:
-        result = await build_analyst(context, model).run(question, deps=AnalystDeps(db=pool))
+        await harness.run(build_analyst(context, model), question, AnalystDeps(db=pool))
     finally:
         await pool.close()
-    print(result.output)
     return 0
 
 

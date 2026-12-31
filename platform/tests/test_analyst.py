@@ -68,6 +68,7 @@ def test_each_request_carries_the_instructions_the_app_and_the_tool() -> None:
     assert list(tool.parameters_json_schema["properties"]) == ["sql"]
     settings = dict(info.model_settings or {})
     assert settings["anthropic_effort"] == "high"
+    assert settings["anthropic_thinking_display"] == "summarized"
     assert settings["extra_body"] == {"fallbacks": "default"}
     assert settings["anthropic_betas"] == ["server-side-fallback-2026-07-01"]
 
@@ -154,7 +155,10 @@ def test_ask_answers_from_the_database(
 
     assert code == 0
     assert questions == ["What is it?"]
-    assert capsys.readouterr().out == "From the events:\n1 row.\nanswer\n42\n"
+    printed = capsys.readouterr().out
+    assert printed.startswith("── Question\n  What is it?\n── Step 1")
+    assert "  calls query_events:\n    SELECT 41 + 1 AS answer\n" in printed
+    assert "── Answer, after 2 steps\n  From the events:\n  1 row.\n  answer\n  42\n" in printed
 
 
 def test_ask_needs_the_analyst_database(
