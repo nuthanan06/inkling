@@ -13,8 +13,10 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
 | `inkling/sql_check.py` | Checks the model's SQL before it runs: one `SELECT` that reads only `analyst_events` |
 | `inkling/outages.py` | What happens when the model's API or Postgres fails: wait, or stop and say why |
+| `inkling/store.py`, `inkling/sql/migrations/` | Saves every run and step to Postgres, as they happen |
+| `inkling/show.py` | Saved runs as text, for `inkling runs` |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
-| `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate` and `inkling setup-analyst` |
+| `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate`, `inkling runs` and `inkling setup-analyst` |
 | `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
 | `inkling/prompt.md` | The analyst's own instructions |
 | `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events, what's normal and its targets. For now, the SSICSIM admin portal |
@@ -37,7 +39,8 @@ uv run python scripts/seed_portal_events.py --write-key wk_local
 # 3. A role that can read only ssicsim's events, made as a user that owns the events table
 DATABASE_URL=postgresql://localhost/inkling uv run inkling setup-analyst --app ssicsim --role inkling_analyst_ssicsim
 
-# 4. Ask, as that role
+# 4. Ask, as that role. DATABASE_URL is where the run is saved
+export DATABASE_URL=postgresql://localhost/inkling
 export ANALYST_DATABASE_URL=postgresql://inkling_analyst_ssicsim@localhost/inkling
 uv run inkling ask "How long does the delegates table take to load, and is that normal?"
 ```
@@ -66,6 +69,22 @@ Each question and signal starts with the current time in `<now>`, in the timezon
 ```
 
 A tool's result is cut to 12 lines in print; the model gets all of it.
+
+### Looking back at a run
+
+With `DATABASE_URL` set to a user that may create tables, every run is saved in that database, in the tables `runs` and `steps`, which are made on first use. Without it, `ask` and `investigate` still work, and say the run won't be saved.
+
+```sh
+uv run inkling runs       # the newest 20: status, steps, cost and what each found
+uv run inkling runs 12    # one run in full
+```
+
+- **A run** has its question or signal, model, status, tokens, cost, and its answer or finding. Its status is `running`, `finished`, `stopped` (it gave up, such as at its step limit), `failed` (the database or the model's API did) or `interrupted` (Ctrl-C), with the reason when there's no answer.
+- **A step** has what the model thought and said, each tool it called with what it sent, and everything that came back. A rejected finding is kept in full, with why it was rejected, and `ask` and `investigate` print it too.
+- **A killed run keeps its steps.** A step is saved when the model replies, before its tools run, and again when they're back. A run that was killed can't say so: it stays `running`, and is listed as `running? (quiet)` after 15 minutes without a step.
+- **If saving fails, the run stops**, rather than spend money on a run nobody can look back at. An answer that's already there is still printed.
+
+The analyst's role can't read either table.
 
 ### When a run stops without an answer
 

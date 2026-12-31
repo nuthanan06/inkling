@@ -3,15 +3,20 @@ and again, until it answers."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
 import textwrap
+from collections.abc import Mapping, Sequence
 from typing import Any, TextIO
 
+from pydantic import ValidationError
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
+    RetryFeedbackPart,
     RetryPromptPart,
     TextPart,
     ThinkingPart,
@@ -23,6 +28,7 @@ from pydantic_ai.run import AgentRunResult
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from inkling.outages import DatabaseUnavailable, explain
+from inkling.store import RunRecord
 
 MAX_STEPS = 20
 """Model replies a run may take before it's stopped without an answer."""
@@ -37,6 +43,7 @@ class Printer:
     def __init__(self, out: TextIO) -> None:
         self.out = out
         self.steps = 0
+        self.submitted: dict[str, ToolCallPart] = {}  # answers not accepted yet
         self.calls = 0  # every call, including those sent back to fix: Pydantic AI counts only successes
 
     def line(self, text: str = "", indent: int = 0) -> None:
@@ -57,17 +64,22 @@ class Printer:
             elif isinstance(part, TextPart) and part.content.strip() and not answering:
                 self.line("says:", 2)
                 self.line(part.content.strip(), 4)
-            elif isinstance(part, ToolCallPart) and is_output_tool_part(part):
-                # The answer, as a tool call. finish() prints it once it's accepted.
-                self.line(f"calls {part.tool_name}", 2)
             elif isinstance(part, ToolCallPart):
-                self.calls += 1
-                self.line(f"calls {part.tool_name}:", 2)
-                self.line(_arguments(part), 4)
+                is_answer = is_output_tool_part(part)  # by name: as a condition it would widen the type
+                if is_answer:
+                    # The answer, as a tool call. It's printed when it's accepted or rejected.
+                    self.line(f"calls {part.tool_name}", 2)
+                    self.submitted[part.tool_call_id] = part
+                else:
+                    self.calls += 1
+                    self.line(f"calls {part.tool_name}:", 2)
+                    self.line(_arguments(part), 4)
 
     def results(self, request: ModelRequest) -> None:
         """What goes back to the model: each tool's result, or an error it's asked to fix."""
         for part in request.parts:
+            if isinstance(part, ToolReturnPart | RetryPromptPart):
+                self._rejected(part.tool_call_id)
             if is_output_tool_part(part) and isinstance(part, ToolReturnPart) and part.outcome == "success":
                 continue  # "Final result processed.": the run is over, and finish() prints the answer
             if isinstance(part, ToolReturnPart):
@@ -78,8 +90,23 @@ class Printer:
             elif isinstance(part, RetryPromptPart):
                 self.line(f"{part.tool_name or 'the model'} needs another try:", 2)
                 self.line(_shorten(part.model_response()), 4)
+            elif isinstance(part, RetryFeedbackPart):
+                self.line("the model needs another try:", 2)
+                self.line(_shorten(str(part.content)), 4)
 
-    def stopped(self, why: str) -> None:
+    def _rejected(self, call_id: str) -> None:
+        """Print an answer that was sent back, so the log shows what was wrong with it."""
+        call = self.submitted.pop(call_id, None)
+        if call is not None:
+            self.line(f"{call.tool_name} was sent:", 2)
+            self.line(json.dumps(call.args_as_dict(), indent=2, ensure_ascii=False), 4)
+
+    def stopped(self, why: str, *, rejected: str | None = None) -> None:
+        if rejected is not None:
+            for call_id, call in list(self.submitted.items()):
+                self._rejected(call_id)
+                self.line(f"{call.tool_name} was rejected:", 2)
+                self.line(_shorten(rejected), 4)
         self.line(f"── Stopped after {self.steps} step{'' if self.steps == 1 else 's'}, without an answer")
         self.line(why, 2)
 
@@ -103,6 +130,7 @@ async def run[DepsT, OutputT](
     max_steps: int = MAX_STEPS,
     usage: RunUsage | None = None,
     raise_outages: bool = False,
+    record: RunRecord | None = None,
     out: TextIO | None = None,
     heading: str = "Question",
 ) -> AgentRunResult[OutputT] | None:
@@ -113,41 +141,78 @@ async def run[DepsT, OutputT](
 
     Pass a `usage` to have it filled in as the run goes, which also counts a run that stops. With
     `raise_outages`, a DatabaseUnavailable or ModelAPIError is raised after it's printed, for a caller
-    that has to tell an outage from an agent that gave up.
+    that has to tell an outage from an agent that gave up. With a
+    `record`, every step is saved as it happens.
     """
     printer = Printer(out if out is not None else sys.stdout)
     printer.line(f"── {heading}")
     printer.line(question.strip(), 2)
     # A step is one model reply. Each may call several tools at once, so tool calls get more room.
     limits = UsageLimits(request_limit=max_steps, tool_calls_limit=3 * max_steps)
+    used = usage if usage is not None else RunUsage()
+
+    async def end(status: str, why: str, *, rejected: str | None = None) -> None:
+        printer.stopped(why, rejected=rejected)
+        if record is not None:
+            try:
+                await record.ended(status, why, rejected=rejected)
+            except DatabaseUnavailable as error:
+                printer.line(f"This run is still marked as running: {error}", 2)
+
     try:
-        async with agent.iter(question, deps=deps, usage=usage, usage_limits=limits) as agent_run:
+        async with agent.iter(question, deps=deps, usage=used, usage_limits=limits) as agent_run:
             async for node in agent_run:
                 if Agent.is_call_tools_node(node):
+                    # Saved before the tools run, so a run that's killed still has it.
+                    if record is not None:
+                        await record.replied(node.model_response, used)
                     printer.response(node.model_response)
                 elif Agent.is_model_request_node(node):
+                    if record is not None:
+                        await record.came_back(node.request)
                     printer.results(node.request)
+        result = agent_run.result
+        assert result is not None, "the run ended without a result"
     except UsageLimitExceeded:
-        printer.stopped(f"It reached the limit of {max_steps} steps, or {3 * max_steps} tool calls.")
+        await end("stopped", f"It reached the limit of {max_steps} steps, or {3 * max_steps} tool calls.")
         return None
     except DatabaseUnavailable as error:
-        printer.stopped(f"The database failed, which no change to the query can fix: {error}")
+        await end("failed", f"The database failed, which no change to the query can fix: {error}")
         if raise_outages:
             raise
         return None
     except ModelAPIError as error:
-        printer.stopped(explain(error))
+        await end("failed", explain(error))
         if raise_outages:
             raise
         return None
     except UnexpectedModelBehavior as error:
         # Raised when a tool still fails after its retries, among other things the model got wrong.
-        printer.stopped(str(error).split(". Consider")[0] + ".")
+        await end("stopped", str(error).split(". Consider")[0] + ".", rejected=_last_rejection(error))
         return None
-    result = agent_run.result
-    assert result is not None, "the run ended without a result"
+    except asyncio.CancelledError:  # Ctrl-C
+        await end("interrupted", "It was interrupted.")
+        raise
+    except Exception as error:
+        await end("failed", f"inkling itself failed: {type(error).__name__}: {error}")
+        raise
     printer.finish(result)
+    if record is not None:
+        try:
+            await record.finished(result.output)
+        except DatabaseUnavailable as error:  # the answer is paid for and printed, so it still counts
+            printer.line(f"This answer wasn't saved: {error}", 2)
     return result
+
+
+def _last_rejection(error: UnexpectedModelBehavior) -> str | None:
+    """Why the last finding was rejected, when that's what ended the run. It never went back to the
+    model, so it's only here."""
+    if "output retries" not in str(error) or error.__cause__ is None:
+        return None
+    if isinstance(error.__cause__, ValidationError):
+        return _errors(error.__cause__.errors())
+    return str(error.__cause__)
 
 
 def _arguments(call: ToolCallPart) -> str:
@@ -164,10 +229,12 @@ def _content(part: ToolReturnPart) -> str:
     if isinstance(part.content, str):
         return part.content
     if isinstance(part.content, list) and all(isinstance(e, dict) and "msg" in e for e in part.content):
-        return "\n".join(
-            f"{'.'.join(map(str, e.get('loc') or ())) or 'the finding'}: {e['msg']}" for e in part.content
-        )
+        return _errors(part.content)
     return part.model_response_str()
+
+
+def _errors(errors: Sequence[Mapping[str, Any]]) -> str:
+    return "\n".join(f"{'.'.join(map(str, e.get('loc') or ())) or 'the finding'}: {e['msg']}" for e in errors)
 
 
 def _shorten(text: str) -> str:
