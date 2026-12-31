@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
-import re
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+import regex
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.tools import ToolDefinition
 
@@ -34,6 +35,7 @@ class CodeLimits:
     """Files bigger than this are skipped: they're built or vendored, not written."""
     pattern_chars: int = 200
     search_seconds: float = 10.0
+    """How long a whole search may take, however slow the pattern."""
 
 
 LIMITS = CodeLimits()
@@ -80,12 +82,14 @@ async def search_code(ctx: RunContext[AnalystDeps], pattern: str, glob: str | No
     if len(pattern) > LIMITS.pattern_chars:
         raise ModelRetry(f"The pattern is longer than {LIMITS.pattern_chars} characters. Search for less.")
     try:
-        regex = re.compile(pattern)
-    except re.error as error:
+        compiled = regex.compile(pattern)
+    except regex.error as error:
         raise ModelRetry(f"That isn't a valid regular expression: {error}.") from error
     try:
+        # _search stops itself. wait_for is for the rest, such as walking a huge folder.
         found = await asyncio.wait_for(
-            asyncio.to_thread(_search, root, regex, glob), timeout=LIMITS.search_seconds
+            asyncio.to_thread(_search, root, compiled, glob, LIMITS.search_seconds),
+            timeout=LIMITS.search_seconds,
         )
     except TimeoutError as error:
         raise ModelRetry(
@@ -206,7 +210,10 @@ def _files(root: Path) -> Iterator[Path]:
         yield path
 
 
-def _search(root: Path, regex: re.Pattern[str], glob: str | None) -> list[str]:
+def _search(root: Path, pattern: regex.Pattern[str], glob: str | None, seconds: float) -> list[str]:
+    """Matching lines, or TimeoutError after `seconds`. Some patterns, such as (a|aa)+$, take practically
+    forever on some lines, and Python's own re can't be stopped mid-match; the regex package can."""
+    deadline = time.monotonic() + seconds
     found: list[str] = []
     resolved = root.resolve()
     for file in _files(resolved):
@@ -217,7 +224,10 @@ def _search(root: Path, regex: re.Pattern[str], glob: str | None) -> list[str]:
         if b"\0" in data[:8192]:
             continue
         for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
-            if regex.search(line):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            if pattern.search(line, timeout=left):
                 shown = line.strip()
                 if len(shown) > LIMITS.line_chars:
                     shown = shown[: LIMITS.line_chars - 1] + "…"
