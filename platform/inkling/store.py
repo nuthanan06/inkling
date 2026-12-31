@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from importlib.resources import files
 from typing import Any
@@ -171,7 +171,7 @@ class RunRecord:
             outcome: str
             if isinstance(part, ToolReturnPart):
                 outcome = "returned" if part.outcome == "success" else part.outcome
-                call_id, result = part.tool_call_id, part.model_response_str()
+                call_id, result = part.tool_call_id, result_text(part)
             elif isinstance(part, RetryPromptPart):
                 outcome, call_id, result = "retried", part.tool_call_id, part.model_response()
             elif isinstance(part, RetryFeedbackPart):
@@ -272,3 +272,17 @@ def _clean(value: Any) -> Any:
     if isinstance(value, list | tuple):
         return [_clean(item) for item in value]
     return value
+
+
+def result_text(part: ToolReturnPart) -> str:
+    """What a tool sent back, as text. Validation errors, such as a finding that doesn't fit, come back
+    as a list of errors that each repeat the whole input; only where each is and what's wrong is shown."""
+    if isinstance(part.content, str):
+        return part.content
+    if isinstance(part.content, list) and all(isinstance(e, dict) and "msg" in e for e in part.content):
+        return errors_text(part.content)
+    return part.model_response_str()
+
+
+def errors_text(errors: Sequence[Mapping[str, Any]]) -> str:
+    return "\n".join(f"{'.'.join(map(str, e.get('loc') or ())) or 'the finding'}: {e['msg']}" for e in errors)

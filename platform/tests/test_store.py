@@ -102,7 +102,9 @@ async def test_the_finding_that_used_up_its_tries_is_saved_and_printed(
     assert run["reason"] == "Exceeded maximum output retries (3)."
     outcomes = [call["outcome"] for step in steps for call in step["calls"]]
     assert outcomes == ["returned", *["rejected"] * 4]
-    assert "finding needs evidence" in steps[-1]["calls"][0]["result"]
+    # In words, whether it went back to the model or ended the run.
+    for step in steps[1:]:
+        assert step["calls"][0]["result"].startswith('the finding: Value error, A "real" finding needs')
     printed = capsys.readouterr().out
     assert printed.count("submit_finding was sent:\n    {\n") == 4
     assert "  submit_finding was rejected:\n" in printed

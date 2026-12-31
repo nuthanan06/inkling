@@ -7,7 +7,6 @@ import asyncio
 import json
 import sys
 import textwrap
-from collections.abc import Mapping, Sequence
 from typing import Any, TextIO
 
 from pydantic import ValidationError
@@ -28,7 +27,7 @@ from pydantic_ai.run import AgentRunResult
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from inkling.outages import DatabaseUnavailable, explain
-from inkling.store import RunRecord
+from inkling.store import RunRecord, errors_text, result_text
 
 MAX_STEPS = 20
 """Model replies a run may take before it's stopped without an answer."""
@@ -86,7 +85,7 @@ class Printer:
                 # A tool that raised ModelRetry comes back as a return whose outcome is "retried".
                 said = "returned" if part.outcome == "success" else _OUTCOMES.get(part.outcome, part.outcome)
                 self.line(f"{part.tool_name} {said}:", 2)
-                self.line(_shorten(_content(part)), 4)
+                self.line(_shorten(result_text(part)), 4)
             elif isinstance(part, RetryPromptPart):
                 self.line(f"{part.tool_name or 'the model'} needs another try:", 2)
                 self.line(_shorten(part.model_response()), 4)
@@ -211,7 +210,7 @@ def _last_rejection(error: UnexpectedModelBehavior) -> str | None:
     if "output retries" not in str(error) or error.__cause__ is None:
         return None
     if isinstance(error.__cause__, ValidationError):
-        return _errors(error.__cause__.errors())
+        return errors_text(error.__cause__.errors())
     return str(error.__cause__)
 
 
@@ -221,20 +220,6 @@ def _arguments(call: ToolCallPart) -> str:
     if set(args) == {"sql"}:
         return str(args["sql"]).strip()
     return call.args_as_json_str()
-
-
-def _content(part: ToolReturnPart) -> str:
-    """What a tool sent back, as text. Validation errors, such as a finding that doesn't fit, come back
-    as a list of errors that each repeat the whole input; only where each is and what's wrong is shown."""
-    if isinstance(part.content, str):
-        return part.content
-    if isinstance(part.content, list) and all(isinstance(e, dict) and "msg" in e for e in part.content):
-        return _errors(part.content)
-    return part.model_response_str()
-
-
-def _errors(errors: Sequence[Mapping[str, Any]]) -> str:
-    return "\n".join(f"{'.'.join(map(str, e.get('loc') or ())) or 'the finding'}: {e['msg']}" for e in errors)
 
 
 def _shorten(text: str) -> str:
