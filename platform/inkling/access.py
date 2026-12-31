@@ -20,6 +20,8 @@ async def setup_analyst(conn: asyncpg.Connection, *, app: str, role: str) -> Non
 
     Run as a user that owns the events table and may create roles. The role gets no password, which
     is enough on a database that trusts local connections; elsewhere, set one with ALTER ROLE.
+
+    Raises ValueError, changing nothing, if `role` exists but wasn't set up here as an analyst.
     """
     if not APP_NAME.fullmatch(app):
         raise ValueError("app must be lowercase letters, digits, - or _")
@@ -30,6 +32,12 @@ async def setup_analyst(conn: asyncpg.Connection, *, app: str, role: str) -> Non
         exists = await conn.fetchval("SELECT true FROM pg_roles WHERE rolname = $1", role)
         if not exists:
             await conn.execute(f'CREATE ROLE "{role}" LOGIN NOINHERIT')
+        elif not await conn.fetchval("SELECT true FROM analyst_access WHERE role = $1", role):
+            # Someone else's role, such as the collector's: the settings below would stop its writes.
+            raise ValueError(
+                f"{role} already exists and isn't an analyst role in this database, so it was left alone. "
+                "Pick a new name."
+            )
         # Defaults for any session the role opens; the analyst's tool also sets both itself.
         await conn.execute(f'ALTER ROLE "{role}" SET default_transaction_read_only = on')
         await conn.execute(f"ALTER ROLE \"{role}\" SET statement_timeout = '5s'")

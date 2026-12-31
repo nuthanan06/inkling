@@ -4,6 +4,7 @@ import io
 
 import pytest
 from pydantic_ai import Agent, ModelRetry, Tool
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -184,4 +185,27 @@ async def test_a_database_failure_stops_the_run_without_asking_the_model() -> No
         "── Stopped after 1 step, without an answer",
         "  The database failed, which no change to the query can fix: "
         "ConnectionRefusedError: [Errno 61] Connection refused",
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModelHTTPError(401, "claude", {"message": "invalid x-api-key"}),
+        ModelAPIError("claude", "Connection error."),
+    ],
+    ids=["bad-key", "no-connection"],
+)
+async def test_a_model_api_error_stops_the_run(error: ModelAPIError) -> None:
+    out = io.StringIO()
+
+    def fails(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise error
+
+    result = await harness.run(Agent(FunctionModel(fails)), "?", None, out=out)
+
+    assert result is None
+    assert out.getvalue().splitlines()[-2:] == [
+        "── Stopped after 0 steps, without an answer",
+        f"  Couldn't get a reply from the model: {error}",
     ]
