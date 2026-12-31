@@ -51,7 +51,10 @@ async def open_store(url: str) -> AsyncIterator[Store]:
                 await _migrate(conn)
         except asyncpg.PostgresError as error:
             raise DatabaseUnavailable(f"Couldn't make the tables runs are saved in: {error}") from error
-        yield Store(pool)
+        try:
+            yield Store(pool)
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, ConnectionError) as error:
+            raise DatabaseUnavailable(f"The database failed: {type(error).__name__}: {error}") from error
     finally:
         await pool.close()
 
@@ -85,8 +88,8 @@ class Store:
             "ask" if signal is None else "investigate",
             app,
             model,
-            _clean(question),
-            _clean(signal.model_dump()) if signal is not None else None,
+            clean(question),
+            clean(signal.model_dump()) if signal is not None else None,
         )
         return RunRecord(self.pool, run_id)
 
@@ -146,7 +149,7 @@ class RunRecord:
                 self._number,
                 _text(response, ThinkingPart),
                 _text(response, TextPart),
-                _clean(self._calls),
+                clean(self._calls),
                 usage.input_tokens - before.input_tokens,
                 usage.cache_read_tokens - before.cache_read_tokens,
                 usage.output_tokens - before.output_tokens,
@@ -199,8 +202,8 @@ class RunRecord:
                 "UPDATE runs SET status = 'finished', answer = $2, finding = $3, updated_at = now(),"
                 " ended_at = now() WHERE id = $1",
                 self.id,
-                _clean(output) if is_text else None,
-                None if is_text else _clean(finding),
+                clean(output) if is_text else None,
+                None if is_text else clean(finding),
             )
 
     async def ended(self, status: str, reason: str, *, rejected: str | None = None) -> None:
@@ -216,7 +219,7 @@ class RunRecord:
                 " WHERE id = $1",
                 self.id,
                 status,
-                _clean(reason),
+                clean(reason),
             )
 
     async def _save_calls(self) -> None:
@@ -225,7 +228,7 @@ class RunRecord:
                 "UPDATE steps SET calls = $3, done_at = now() WHERE run_id = $1 AND number = $2",
                 self.id,
                 self._number,
-                _clean(self._calls),
+                clean(self._calls),
             )
             await conn.execute("UPDATE runs SET updated_at = now() WHERE id = $1", self.id)
 
@@ -249,7 +252,7 @@ def _arguments(call: ToolCallPart) -> Any:
 
 def _text(response: ModelResponse, kind: type[ThinkingPart] | type[TextPart]) -> str | None:
     said = "\n\n".join(p.content.strip() for p in response.parts if isinstance(p, kind) and p.content.strip())
-    return _clean(said) or None
+    return clean(said) or None
 
 
 def _copy(usage: RunUsage) -> RunUsage:
@@ -261,16 +264,16 @@ def _copy(usage: RunUsage) -> RunUsage:
     )
 
 
-def _clean(value: Any) -> Any:
+def clean(value: Any) -> Any:
     """Without what Postgres can't store: NUL characters, halves of surrogate pairs, and NaN in JSON."""
     if isinstance(value, str):
         return value.replace("\x00", "").encode("utf-8", "replace").decode()
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     if isinstance(value, dict):
-        return {_clean(key): _clean(item) for key, item in value.items()}
+        return {clean(key): clean(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
-        return [_clean(item) for item in value]
+        return [clean(item) for item in value]
     return value
 
 
