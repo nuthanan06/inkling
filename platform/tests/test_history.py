@@ -93,6 +93,16 @@ async def test_a_merge_is_one_change_dated_when_it_landed(repo: Path) -> None:
     assert changes.endswith(" Merge pull request #7 from dev/fix: Look committees up by id\n  server/export")
 
 
+async def test_control_characters_in_a_message_are_just_text(repo: Path) -> None:
+    commit(repo, "Odd \x1e subject \x1f here\n\nand \x1f body", "2026-12-20T12:00:00+00:00", app="1")
+    commit(repo, "Next", "2026-12-21T12:00:00+00:00", app="2")
+
+    changes = await recent_changes(context(repo))
+
+    assert changes.startswith("2 changes, newest first.\n")
+    assert "Odd \x1e subject \x1f here\n  app" in changes
+
+
 async def test_long_histories_and_changes_are_cut_and_say_so(repo: Path) -> None:
     commit(repo, "Many files", "2026-12-01T12:00:00+00:00", **{f"f{n}": "1" for n in range(25)})
     assert (await recent_changes(context(repo))).endswith("\n  and 5 more files")

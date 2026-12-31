@@ -41,7 +41,8 @@ _GIT = (
     *("-c", "log.showSignature=false"),
     *("-c", "core.quotePath=false"),
 )
-_RECORD, _FIELD = "\x1e", "\x1f"
+_FORMAT = "%x00%cI%x00%h%x00%s%x00%b%x00"
+"""When, hash, subject and body, then git adds the files. Split on NUL, which a message can't contain."""
 
 
 async def only_with_history(ctx: RunContext[AnalystDeps], tool: ToolDefinition) -> ToolDefinition | None:
@@ -87,7 +88,8 @@ async def recent_changes(ctx: RunContext[AnalystDeps], path: str = ".", since: s
         return f"The history can't be read: git didn't start ({error.strerror})."
     if log.returncode != 0:
         return f"The history can't be read. Git said: {log.stderr.strip()}"
-    changes = [_change(record) for record in log.stdout.split(_RECORD)[1:]]
+    fields = log.stdout.split("\0")[1:]
+    changes = [_change(*fields[at : at + 5]) for at in range(0, len(fields), 5)]
     if not changes:
         where = "" if inside == "." else f" to {inside}"
         return f"No changes{where}{f' since {day}' if day else ''}."
@@ -110,7 +112,7 @@ def _log(root: Path, path: str, since: date | None) -> subprocess.CompletedProce
         "--no-renames",
         "--no-ext-diff",
         f"--max-count={LIMITS.changes + 1}",
-        f"--format={_RECORD}%cI{_FIELD}%h{_FIELD}%s{_FIELD}%b{_FIELD}",
+        f"--format={_FORMAT}",
     ]
     if since is not None:
         command.append(f"--since={since.isoformat()}T00:00:00+00:00")
@@ -132,12 +134,10 @@ def _log(root: Path, path: str, since: date | None) -> subprocess.CompletedProce
     )
 
 
-def _change(record: str) -> str:
-    when, commit, subject, rest = record.split(_FIELD, 3)
-    body, _, names = rest.rpartition(_FIELD)
+def _change(when: str, commit: str, subject: str, body: str, names: str) -> str:
     if subject.startswith("Merge pull request") and body.strip():
         subject = f"{subject}: {body.strip().splitlines()[0]}"  # GitHub puts the PR's title there
-    files = [name for name in names.splitlines() if name and not hidden(PurePosixPath(name))]
+    files = [name for name in names.split("\n") if name and not hidden(PurePosixPath(name))]
     lines = [f"{when} {commit} {subject}", *(f"  {name}" for name in files[: LIMITS.files])]
     if len(files) > LIMITS.files:
         lines.append(f"  and {len(files) - LIMITS.files} more files")
