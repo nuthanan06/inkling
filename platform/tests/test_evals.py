@@ -1,4 +1,4 @@
-"""The eval cases and their runner, without a real model: each plant must show up in its case's
+"""The eval cases and their runner, without a real model: each problem must show up in its case's
 events, and the runner must grade a scripted analyst the way the README says."""
 
 from __future__ import annotations
@@ -20,8 +20,9 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from evals import run
-from evals.cases import CASES, CODE, DEPLOY, HOLIDAYS, NOW, VERSION, Case, world
+from evals.cases import APP_FILE, CASES, CODE, DEPLOY, HOLIDAYS, NOW, VERSION, Case, world
 from evals.database import case_database
+from inkling.analyst import instructions_for
 from inkling.models import Finding
 from inkling.tools import QueryLimits, fetch_rows
 from tests.conftest import Database
@@ -129,7 +130,7 @@ async def test_the_false_alarm_is_the_holidays_and_nothing_else(database: Databa
     holidays = [r["sign_ins"] for r in rows if r["day"] in HOLIDAYS]
 
     assert sum(holidays) / len(HOLIDAYS) < 0.5 * sum(weekdays) / len(weekdays)
-    # Nothing planted: every export completes, and there are no 500s from the export endpoint.
+    # Nothing added: every export completes, and there are no 500s from the export endpoint.
     names = [(e["name"], e["properties"].get("endpoint")) for e in EVENTS[case.name]]
     assert ("api_request_failed", "/api/export/assignments") not in names
 
@@ -266,11 +267,23 @@ def test_max_cost_stops_before_the_next_run_and_counts_runs_without_a_finding(
     assert [r["cost"] for r in json.loads(saved.read_text())["results"]] == [0.5, 0.5]
 
 
-def test_the_portal_doesnt_give_the_answers_away() -> None:
-    for path in CODE.rglob("*"):
-        if path.is_file():
-            told = re.findall(r"(?i)planted|stand-in|\bevals?\b|\bbugs?\b", path.read_text())
-            assert not told, f"{path.relative_to(CODE)} says {told}"
+@pytest.mark.anyio
+async def test_nothing_the_analyst_sees_says_its_a_test(database: Database) -> None:
+    seen = {str(path.relative_to(CODE)): path.read_text() for path in CODE.rglob("*") if path.is_file()}
+    seen |= {str(path.relative_to(CODE)): path.name for path in CODE.rglob("*") if path.is_dir()}
+    for case in CASES:
+        seen[f"{case.name}'s signal"] = case.signal.prompt()
+        seen[f"{case.name}'s events"] = json.dumps(case.events())
+    async with case_database(database.admin_url, []) as url:
+        conn = await asyncpg.connect(url)
+        seen["the database"] = await conn.fetchval("SELECT current_user || ' ' || current_database()")
+        await conn.close()
+    seen["the prompt"] = instructions_for(APP_FILE.read_text())
+
+    hint = re.compile(r"(?i)(?<![a-z])(plant(s|ed)?|evals?|seed(s|ed)?|fake|synthetic|stand-in)(?![a-z])")
+    hints = {where: found.group() for where, text in seen.items() if (found := hint.search(text))}
+
+    assert hints == {}
 
 
 def test_an_analyst_that_cries_wolf_fails_the_false_alarm(

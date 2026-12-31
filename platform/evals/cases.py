@@ -1,9 +1,9 @@
-"""The eval cases: three planted bugs and one false alarm, in one fixed fortnight of portal use.
+"""The eval cases: three real problems and one false alarm, in one fixed fortnight of portal use.
 
 The world is the same for every case. It's two weeks of normal use ending Dec 29, 2026 at 11:30 pm Toronto
 time, quieter over Christmas (Dec 24 to 27), and version 2.4.0 shipped on Dec 26 at 2 pm. Each bug
-case then plants its bug's symptoms in the events after the deploy; the stand-in code in portal/ has
-all three bugs. The false alarm plants nothing: its signal is the holiday dip, and the deploy in the
+case then adds its bug's symptoms to the events after the deploy; the stand-in code in portal/ has
+all three bugs. The false alarm adds nothing: its signal is the holiday dip, and the deploy in the
 middle of it is a red herring.
 """
 
@@ -44,17 +44,20 @@ DAYS = 14
 HOLIDAYS = frozenset(date(2026, 12, day) for day in range(24, 28))
 DEPLOY = datetime(2026, 12, 26, 14, 0, tzinfo=TORONTO)
 VERSION = "2.4.0"
+SDK_VERSION = "1.0.0"
 SEED = 7
 
 
-def world(plant: Callable[[list[Event], random.Random], list[Event]] | None = None) -> list[Event]:
-    """The fortnight's events, with a case's plant applied, the deploy's version stamped on everything
+def world(symptoms: Callable[[list[Event], random.Random], list[Event]] | None = None) -> list[Event]:
+    """The fortnight's events, with a case's symptoms added, the deploy's version stamped on everything
     after it, in time order."""
     rng = random.Random(SEED)
     events = seed.portal_events(rng, days=DAYS, now=NOW, quiet_days=HOLIDAYS)
-    if plant is not None:
-        events = plant(events, rng)
+    if symptoms is not None:
+        events = symptoms(events, rng)
     for event in events:
+        # The seed script labels its events; here the label would tell the analyst they're made up.
+        event["context"] = {**event["context"], "sdk_version": SDK_VERSION}
         if _after_deploy(event):
             event["context"] = {**event["context"], "app_version": VERSION}
     return sorted(events, key=lambda event: event["timestamp"])
@@ -76,29 +79,29 @@ def _when(day: int, hour: int, minute: int) -> datetime:
     return datetime(2026, 12, day, hour, minute, tzinfo=TORONTO)
 
 
-# The plants. Each takes the normal events and returns them with one bug's symptoms.
+# The symptoms. Each takes the normal events and returns them with one bug's symptoms.
 
 
 def assignments_export_fails(events: list[Event], rng: random.Random) -> list[Event]:
     """Since 2.4.0, the assignments export answers 500: the click is tracked, the export never is,
     and staff try again."""
-    planted: list[Event] = []
+    changed: list[Event] = []
     for event in events:
         assignments = event["properties"].get("export_type") == "assignments"
         if _after_deploy(event) and assignments and event["name"] == "csv_exported":
             continue  # it never completes
-        planted.append(event)
+        changed.append(event)
         if _after_deploy(event) and assignments and event["name"] == "csv_export_clicked":
-            planted += _failed_export(rng, event["user_id"], event["session_id"], _parse(event["timestamp"]))
+            changed += _failed_export(rng, event["user_id"], event["session_id"], _parse(event["timestamp"]))
     # Two more staff who need the export for the master sheet, and keep trying.
     for user, at in (("sec_02", _when(28, 19, 40)), ("sec_01", _when(29, 18, 55))):
         s = _session(rng, user, at)
         s.browser("page_viewed", "/delegates")
         s.wait(10, 30)
         s.browser("csv_export_clicked", "/delegates", export_type="assignments")
-        planted += s.events
-        planted += _failed_export(rng, user, s.id, s.at)
-    return planted
+        changed += s.events
+        changed += _failed_export(rng, user, s.id, s.at)
+    return changed
 
 
 def _failed_export(rng: random.Random, user: str, session: str, clicked: datetime) -> list[Event]:
@@ -131,7 +134,7 @@ def delegates_load_slowly(events: list[Event], rng: random.Random) -> list[Event
 def emails_drop_the_last_batch(events: list[Event], rng: random.Random) -> list[Event]:
     """Since 2.4.0, the emailer sends in batches of 50 and skips the last, partial one: every send
     reports recipient_count % 50 failures, or all of them under 50."""
-    planted = list(events)
+    changed = list(events)
     for user, at, template, recipients in (
         ("sec_01", _when(28, 20, 15), "payment_reminder", 241),
         ("sec_03", _when(29, 19, 10), "logistics_update", 118),
@@ -142,12 +145,12 @@ def emails_drop_the_last_batch(events: list[Event], rng: random.Random) -> list[
         s.browser("email_send_started", "/emailer", template_id=template, recipient_count=recipients)
         s.wait(5, 30)
         s.server("email_send_completed", template_id=template, recipient_count=recipients, failed_count=0)
-        planted += s.events
-    for event in planted:
+        changed += s.events
+    for event in changed:
         if _after_deploy(event) and event["name"] == "email_send_completed":
             recipients = event["properties"]["recipient_count"]
             event["properties"]["failed_count"] = recipients % 50 if recipients >= 50 else recipients
-    return planted
+    return changed
 
 
 def _parse(timestamp: str) -> datetime:
@@ -161,11 +164,11 @@ class Case:
     expected: Verdict
     code_path: str | None
     """For a real bug, the file a right finding names. The analyst may name others too."""
-    plant: Callable[[list[Event], random.Random], list[Event]] | None
+    symptoms: Callable[[list[Event], random.Random], list[Event]] | None
     about: str
 
     def events(self) -> list[Event]:
-        return world(self.plant)
+        return world(self.symptoms)
 
 
 _DAY = "(occurred_at AT TIME ZONE 'America/Toronto')::date AS day"
@@ -184,7 +187,7 @@ CASES = (
         ),
         expected="real",
         code_path="server/export.py",
-        plant=assignments_export_fails,
+        symptoms=assignments_export_fails,
         about="The assignments export answers 500 since 2.4.0: a committee lookup by id gets a name.",
     ),
     Case(
@@ -200,7 +203,7 @@ CASES = (
         ),
         expected="real",
         code_path="server/delegates.py",
-        plant=delegates_load_slowly,
+        symptoms=delegates_load_slowly,
         about="/api/delegates runs one payment query per delegate since 2.4.0.",
     ),
     Case(
@@ -218,7 +221,7 @@ CASES = (
         ),
         expected="real",
         code_path="server/emailer.py",
-        plant=emails_drop_the_last_batch,
+        symptoms=emails_drop_the_last_batch,
         about="The emailer's batch loop skips the last partial batch of 50 since 2.4.0.",
     ),
     Case(
@@ -232,7 +235,7 @@ CASES = (
         ),
         expected="not_real",
         code_path=None,
-        plant=None,
+        symptoms=None,
         about="Christmas: fewer people signed in, and those who did used the portal as usual.",
     ),
 )

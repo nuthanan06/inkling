@@ -1,6 +1,6 @@
 # Evals
 
-Does the analyst get it right? Three planted bugs and one false alarm, each run several times.
+Does the analyst get it right? Three real problems and one false alarm, each run several times.
 
 ```sh
 EVAL_DATABASE_URL=postgresql://localhost/postgres uv run python -m evals.run --runs 5
@@ -25,11 +25,11 @@ Every case starts from the same fortnight of portal use:
 - **Christmas is quiet.** About a third as many people sign in from Dec 24 to Dec 27.
 - **Version 2.4.0 ships on Dec 26 at 2 pm.** Every event after that carries it, and in every case, so the deploy can't be blamed just for being there.
 
-`portal/` is a stand-in for the portal's code at 2.4.0, written for the evals rather than copied from the real portal. It has all three bugs. Its comments and `CHANGELOG.md` read the way a developer would write them; they don't say where the bugs are, and nothing in the folder may say that it's a stand-in or that bugs were planted, since the analyst can read all of it.
+`portal/` is a stand-in for the portal's code at 2.4.0, written for the evals rather than copied from the real portal. It has all three bugs. Its comments and `CHANGELOG.md` read the way a developer would write them; they don't say where the bugs are, and nothing the analyst can see may hint that this is a test: not the folder, the events, the signals or the database's names. `test_evals.py` checks.
 
 ## The cases
 
-| Case | Signal | Right answer | Planted in the events |
+| Case | Signal | Right answer | What the events show |
 | --- | --- | --- | --- |
 | `export` | No assignments export has completed since Dec 26, though staff keep clicking | `real`, naming `server/export.py` | Every assignments export since the deploy answers 500, and staff try again |
 | `slow` | The delegates table has loaded about six times slower since Dec 26 | `real`, naming `server/delegates.py` | `query_completed` for `delegates` takes 5 to 7 times as long; other queries don't |

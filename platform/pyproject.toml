@@ -42,5 +42,5 @@ testpaths = ["tests"]
 [tool.mypy]
 strict = true
 files = ["inkling", "tests", "scripts", "evals"]
-# The evals' stand-in portal is code for the analyst to read, with bugs planted on purpose.
+# The evals' portal is code for the analyst to read, not to run, so it's left as it is.
 exclude = ["^evals/portal/"]

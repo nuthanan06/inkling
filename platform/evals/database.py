@@ -42,7 +42,8 @@ COLUMNS = (
 async def case_database(admin_url: str, events: Sequence[dict[str, Any]]) -> AsyncIterator[str]:
     """Yields the analyst role's URL for a new database holding `events`."""
     suffix = uuid.uuid4().hex[:10]
-    name, role = f"inkling_eval_{suffix}", f"inkling_eval_{suffix}"
+    # The analyst can ask Postgres for both names, so neither says that this is an eval.
+    name, role = f"inkling_{suffix}", f"inkling_analyst_{suffix}"
     admin = await asyncpg.connect(admin_url)
     try:
         await admin.execute(f'CREATE DATABASE "{name}"')
