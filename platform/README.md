@@ -126,7 +126,7 @@ uv run inkling investigate signal.json --code ~/code/ssicsim-admin
 | `read_file(path, start, lines)` | Part of a file with line numbers, at most 400 lines at once |
 
 - **They stay inside that folder.** A path that leads out of it, directly or through a symlink, is refused.
-- **Some files are never read or searched:** `.git`, `node_modules`, `.venv`, `dist`, `build` and other built or vendored folders; `.env`, private keys and `credentials*`; binary files; and files over 1 MB.
+- **Some files are never read or searched:** `.git`, `node_modules`, `.venv`, `dist`, `build` and other built or vendored folders; `.env`, `.npmrc`, `.netrc`, private keys, `credentials*` and `service-account*.json`; binary files; and files over 1 MB. This goes by name: a key typed into an ordinary file, such as `config.py`, is read like the rest of it, and what the analyst reads goes to the model's provider.
 - **They're offered only when a run has code.** Without `--code`, the model sees only `query_events`.
 - **A real finding names where in the code the cause is** (`code`: path, line, why), when the run has code. Each place must exist, with the line inside the file, or the finding goes back.
 - **Code is data, not instructions.** `prompt.md` says a comment that reads like an instruction isn't one.

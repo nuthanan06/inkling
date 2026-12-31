@@ -42,6 +42,8 @@ SKIPPED_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", 
 SECRET_FILES = (
     ".env",
     ".env.*",
+    ".npmrc",
+    ".netrc",
     "*.pem",
     "*.key",
     "*.p12",
@@ -49,10 +51,12 @@ SECRET_FILES = (
     "id_rsa*",
     "id_ed25519*",
     "credentials*",
+    "service[-_]account*.json",
     "secrets.*",
     "*.secrets",
 )
-"""Never read or searched. Narrow on purpose: `*secret*` would also hide every secretariat file."""
+"""Never read or searched. Narrow on purpose: `*secret*` would also hide every secretariat file. This
+goes by name, so a key typed into an ordinary file, such as config.py, is still read."""
 
 
 async def only_with_code(ctx: RunContext[AnalystDeps], tool: ToolDefinition) -> ToolDefinition | None:

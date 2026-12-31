@@ -43,6 +43,10 @@ def code(tmp_path: Path) -> Path:
         ".git/config": "csv_exported\n",
         ".env": "API_KEY=csv_exported\n",
         "keys/server.pem": "csv_exported\n",
+        ".npmrc": "//registry.npmjs.org/:_authToken=csv_exported\n",
+        ".netrc": "password csv_exported\n",
+        "server/service-account.json": '{"private_key": "csv_exported"}\n',
+        "server/service_account_prod.json": '{"private_key": "csv_exported"}\n',
     }
     for path, text in files.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -109,6 +113,10 @@ async def test_read_file_shows_numbered_lines(code: Path) -> None:
         (str(Path("/etc/hosts")), "is outside the app's code"),
         (".env", "may hold secrets"),
         ("keys/server.pem", "may hold secrets"),
+        (".npmrc", "may hold secrets"),
+        (".netrc", "may hold secrets"),
+        ("server/service-account.json", "may hold secrets"),
+        ("server/service_account_prod.json", "may hold secrets"),
         ("node_modules/lib/index.js", "a folder that's skipped"),
         ("src/missing.ts", "There's no file src/missing.ts"),
         ("src", "There's no file src"),
