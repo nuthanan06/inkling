@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from anthropic import AsyncAnthropic
-from pydantic_ai import Agent
+from pydantic_ai import Agent, Tool
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
-from inkling.tools import AnalystDeps, query_events
+from inkling.tools import QUERY_RETRIES, AnalystDeps, query_events
 
 MODEL_NAME = "claude-opus-5-5"
 
@@ -51,5 +51,5 @@ def build_analyst(context: str, model: Model | None = None) -> Agent[AnalystDeps
         deps_type=AnalystDeps,
         instructions=f"{INSTRUCTIONS}\n\n<app>\n{context.strip()}\n</app>",
         model_settings=SETTINGS,
-        tools=[query_events],
+        tools=[Tool(query_events, max_retries=QUERY_RETRIES)],
     )

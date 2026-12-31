@@ -22,7 +22,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from inkling.access import setup_analyst
 from inkling.analyst import build_analyst
-from inkling.tools import AnalystDeps, QueryLimits, format_rows, run_query
+from inkling.tools import AnalystDeps, DatabaseUnavailable, QueryLimits, format_rows, run_query
 from tests.conftest import Database
 
 pytestmark = pytest.mark.anyio
@@ -182,27 +182,80 @@ def test_a_statement_with_no_columns_says_so() -> None:
     assert format_rows([], [], LIMITS) == "The statement ran. It returns no columns."
 
 
+async def _first_reply_to(pool: asyncpg.Pool, sql: str, limits: QueryLimits = LIMITS) -> ToolReturnPart:
+    """Run the analyst with a model that sends `sql` once, and return what came back to the model."""
+
+    def send_once(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if len(messages) == 1:
+            return ModelResponse(parts=[ToolCallPart("query_events", {"sql": sql})])
+        return ModelResponse(parts=[TextPart("done")])
+
+    result = await build_analyst("", FunctionModel(send_once)).run(
+        "?", deps=AnalystDeps(db=pool, limits=limits)
+    )
+    [reply] = [
+        part
+        for message in result.all_messages()
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+    ]
+    return reply
+
+
 @pytest.mark.parametrize(
-    ("sql", "message"),
+    ("sql", "told"),
     [
-        ("SELECT nope FROM analyst_events", 'column "nope" does not exist'),
-        ("SELEKT 1", 'syntax error at or near "SELEKT"'),
-        ("SELECT pg_sleep(5)", "canceling statement due to statement timeout"),
+        ("SELECT nope FROM analyst_events", 'Postgres refused the query: column "nope" does not exist'),
+        ("SELEKT 1", 'Postgres refused the query: syntax error at or near "SELEKT"'),
+        ("SELECT 'many'::int", 'Postgres refused the query: invalid input syntax for type integer: "many"'),
+        (
+            "SELECT * FROM events",
+            "Postgres refused the query: permission denied for table events "
+            "Only the view analyst_events can be read.",
+        ),
+        ("CREATE TABLE notes (body text)", "Only reads are allowed."),
+        ("SELECT 1; SELECT 2", "Send one statement per call."),
     ],
-    ids=["unknown-column", "syntax", "timeout"],
+    ids=["unknown-column", "syntax", "bad-cast", "no-access", "write", "two-statements"],
 )
-async def test_a_failed_query_goes_back_to_the_model(
-    analyst_db: asyncpg.Pool, sql: str, message: str
+async def test_a_query_the_model_can_fix_goes_back_to_it(
+    analyst_db: asyncpg.Pool, sql: str, told: str
 ) -> None:
-    def query_then_repeat(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    reply = await _first_reply_to(analyst_db, sql)
+
+    assert reply.outcome == "retried"
+    assert told in str(reply.content)
+
+
+async def test_a_slow_query_goes_back_to_the_model_with_how_to_narrow_it(analyst_db: asyncpg.Pool) -> None:
+    reply = await _first_reply_to(analyst_db, "SELECT pg_sleep(5)", QueryLimits(timeout_ms=200))
+
+    assert reply.outcome == "retried"
+    assert str(reply.content).startswith("The query ran for more than 0.2 seconds and was stopped.")
+
+
+async def test_the_model_fixes_its_query_and_answers(events: None, analyst_db: asyncpg.Pool) -> None:
+    def fix_then_answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         last = messages[-1]
         assert isinstance(last, ModelRequest)
-        for part in last.parts:
-            if isinstance(part, ToolReturnPart):
-                return ModelResponse(parts=[TextPart(str(part.content))])
-        return ModelResponse(parts=[ToolCallPart("query_events", {"sql": sql})])
+        returned = [part for part in last.parts if isinstance(part, ToolReturnPart)]
+        if not returned:
+            return ModelResponse(parts=[ToolCallPart("query_events", {"sql": "SELECT count(*) FROM evnts"})])
+        if returned[0].outcome == "retried":
+            return ModelResponse(
+                parts=[ToolCallPart("query_events", {"sql": "SELECT count(*) FROM analyst_events"})]
+            )
+        return ModelResponse(parts=[TextPart(str(returned[0].content))])
 
-    deps = AnalystDeps(db=analyst_db, limits=QueryLimits(timeout_ms=200))
-    result = await build_analyst(FunctionModel(query_then_repeat)).run("?", deps=deps)
+    result = await build_analyst("", FunctionModel(fix_then_answer)).run("?", deps=AnalystDeps(db=analyst_db))
 
-    assert result.output.startswith(f"The query failed: {message}")
+    assert result.output == "1 row.\ncount\n3"
+
+
+async def test_a_database_that_cant_be_used_stops_the_run(database: Database) -> None:
+    pool = await asyncpg.create_pool(database.analyst_url, min_size=1, max_size=1)
+    await pool.close()  # every acquire now fails, as when the database goes away
+
+    with pytest.raises(DatabaseUnavailable, match="InterfaceError"):
+        await _first_reply_to(pool, "SELECT 1")

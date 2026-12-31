@@ -194,3 +194,38 @@ def test_ask_needs_a_question(capsys: pytest.CaptureFixture[str]) -> None:
 
     assert exit_.value.code == 2
     assert "question" in capsys.readouterr().err
+
+
+def test_ask_exits_1_when_the_run_stops_without_an_answer(
+    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    context = tmp_path / "inkling.md"
+    context.write_text(CONTEXT)
+    monkeypatch.setenv("ANALYST_DATABASE_URL", database.analyst_url)
+    never_answers = FunctionModel(
+        lambda messages, info: ModelResponse(parts=[ToolCallPart("query_events", {"sql": "SELECT 1"})])
+    )
+
+    code = main(["ask", "?", "--context", str(context), "--max-steps", "2"], model=never_answers)
+
+    assert code == 1
+    assert "── Stopped after 2 steps, without an answer" in capsys.readouterr().out
+
+
+def test_ask_says_when_the_database_cant_be_reached(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    context = tmp_path / "inkling.md"
+    context.write_text(CONTEXT)
+    monkeypatch.setenv("ANALYST_DATABASE_URL", "postgresql://nobody@127.0.0.1:1/none")
+
+    assert main(["ask", "?", "--context", str(context)]) == 1
+    assert "Can't connect to ANALYST_DATABASE_URL" in capsys.readouterr().err
+
+
+def test_max_steps_must_be_at_least_1(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        main(["ask", "?", "--max-steps", "0"])
+
+    assert exit_.value.code == 2
+    assert "--max-steps must be at least 1" in capsys.readouterr().err

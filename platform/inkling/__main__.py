@@ -30,6 +30,12 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         default=Path("inkling.md"),
         help="The app's description: its goals, flows and what's normal (default: ./inkling.md).",
     )
+    ask.add_argument(
+        "--max-steps",
+        type=int,
+        default=harness.MAX_STEPS,
+        help="Model replies allowed before the run stops without an answer (default: %(default)s).",
+    )
 
     setup = commands.add_parser(
         "setup-analyst",
@@ -41,10 +47,12 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     args = parser.parse_args(argv)
     if args.command == "setup-analyst":
         return asyncio.run(_setup(args.app, args.role))
-    return asyncio.run(_ask(args.question, args.context, model))
+    if args.max_steps < 1:
+        parser.error("--max-steps must be at least 1")
+    return asyncio.run(_ask(args.question, args.context, args.max_steps, model))
 
 
-async def _ask(question: str, context_path: Path, model: Model | None) -> int:
+async def _ask(question: str, context_path: Path, max_steps: int, model: Model | None) -> int:
     url = os.environ.get("ANALYST_DATABASE_URL", "").strip()
     if not url:
         print("ANALYST_DATABASE_URL isn't set: point it at the database as an analyst role.", file=sys.stderr)
@@ -54,12 +62,17 @@ async def _ask(question: str, context_path: Path, model: Model | None) -> int:
     except OSError as error:
         print(f"Can't read the app's context at {context_path}: {error.strerror}.", file=sys.stderr)
         return 2
-    pool = await asyncpg.create_pool(url, min_size=1, max_size=2)
     try:
-        await harness.run(build_analyst(context, model), question, AnalystDeps(db=pool))
+        pool = await asyncpg.create_pool(url, min_size=1, max_size=2)
+    except (OSError, asyncpg.PostgresError) as error:
+        print(f"Can't connect to ANALYST_DATABASE_URL: {type(error).__name__}: {error}", file=sys.stderr)
+        return 1
+    try:
+        agent = build_analyst(context, model)
+        result = await harness.run(agent, question, AnalystDeps(db=pool), max_steps=max_steps)
     finally:
         await pool.close()
-    return 0
+    return 0 if result is not None else 1
 
 
 async def _setup(app: str, role: str) -> int:
