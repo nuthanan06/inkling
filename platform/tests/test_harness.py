@@ -18,7 +18,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from inkling import harness
-from inkling.tools import DatabaseUnavailable
+from inkling.outages import DatabaseUnavailable
 
 pytestmark = pytest.mark.anyio
 

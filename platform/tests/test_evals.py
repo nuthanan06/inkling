@@ -324,7 +324,7 @@ def test_an_outage_isnt_scored_and_stops_the_evals(
     printed = capsys.readouterr().out
     assert calls == 2
     assert code == 3
-    assert "run 2/5  ERROR: ModelHTTPError: status_code: 401" in printed
+    assert "run 2/5  ERROR: Couldn't get a reply from the model: status_code: 401" in printed
     assert "WRONG" not in printed and "Not every case passed" not in printed
     assert "export    real       1/1    not finished  real 1\n" in printed
     assert "holiday   not_real   -      not run\n" in printed

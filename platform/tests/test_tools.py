@@ -19,7 +19,8 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from inkling.access import setup_analyst
 from inkling.analyst import build_analyst
-from inkling.tools import AnalystDeps, DatabaseUnavailable, QueryLimits, format_rows, run_query
+from inkling.outages import DatabaseUnavailable
+from inkling.tools import AnalystDeps, QueryLimits, format_rows, run_query
 from tests.conftest import Database
 
 pytestmark = pytest.mark.anyio

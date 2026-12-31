@@ -22,7 +22,7 @@ from pydantic_ai.output import is_output_tool_part
 from pydantic_ai.run import AgentRunResult
 from pydantic_ai.usage import RunUsage, UsageLimits
 
-from inkling.tools import DatabaseUnavailable
+from inkling.outages import DatabaseUnavailable, explain
 
 MAX_STEPS = 20
 """Model replies a run may take before it's stopped without an answer."""
@@ -136,7 +136,7 @@ async def run[DepsT, OutputT](
             raise
         return None
     except ModelAPIError as error:
-        printer.stopped(f"Couldn't get a reply from the model: {error}")
+        printer.stopped(explain(error))
         if raise_outages:
             raise
         return None

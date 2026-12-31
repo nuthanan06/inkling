@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import asyncpg
-from pydantic_ai.exceptions import ModelAPIError, UserError
+from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RequestUsage, RunUsage
@@ -38,9 +38,10 @@ from pydantic_ai.usage import RequestUsage, RunUsage
 from evals.cases import APP_FILE, CASES, CODE, NOW, Case
 from evals.database import case_database
 from inkling import harness
-from inkling.analyst import at_time, build_investigator, model_named
+from inkling.analyst import ModelUnusable, at_time, build_investigator, choose_model
 from inkling.models import Finding
-from inkling.tools import AnalystDeps, DatabaseUnavailable
+from inkling.outages import DatabaseUnavailable, explain
+from inkling.tools import AnalystDeps
 
 PASS_SHARE = 0.8
 """A case passes when at least this share of its runs is right: 4 of 5."""
@@ -110,7 +111,7 @@ async def run_case(
                     right, why = grade(case, finding)
                     label = "right" if right else "WRONG"
                 except (ModelAPIError, DatabaseUnavailable) as outage:
-                    error = f"{type(outage).__name__}: {outage}"
+                    error = explain(outage) if isinstance(outage, ModelAPIError) else str(outage)
                     right, why, label = False, error, "ERROR"
                 run = Run(
                     case=case.name,
@@ -274,9 +275,9 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         return 2
     if model is None:
         try:
-            model = model_named(args.model)
-        except (ImportError, UserError) as error:
-            print(f"Can't use the model {args.model!r}: {error}", file=sys.stderr)
+            model = choose_model(args.model)
+        except ModelUnusable as error:
+            print(error, file=sys.stderr)
             return 2
         if args.max_cost is not None and not has_price(model):
             print(
@@ -286,17 +287,21 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
             )
             return 2
     cases = [c for c in CASES if not args.case or c.name in args.case]
-    return asyncio.run(
-        evaluate(
-            cases,
-            runs=args.runs,
-            model=model,
-            admin_url=admin_url,
-            results_dir=args.results,
-            out=sys.stdout,
-            max_cost=args.max_cost,
+    try:
+        return asyncio.run(
+            evaluate(
+                cases,
+                runs=args.runs,
+                model=model,
+                admin_url=admin_url,
+                results_dir=args.results,
+                out=sys.stdout,
+                max_cost=args.max_cost,
+            )
         )
-    )
+    except DatabaseUnavailable as error:
+        print(error, file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from anthropic import AsyncAnthropic
 from pydantic_ai import Agent, Tool, ToolOutput
+from pydantic_ai.exceptions import UserError
 from pydantic_ai.models import Model, infer_model
 from pydantic_ai.models.anthropic import (
     AnthropicLossyStrictSchemaWarning,
@@ -24,6 +25,7 @@ from inkling.code import check_code, list_files, only_with_code, read_file, sear
 from inkling.evidence import check_evidence
 from inkling.history import only_with_history, recent_changes
 from inkling.models import Finding
+from inkling.outages import PatientModel
 from inkling.tools import QUERY_RETRIES, AnalystDeps, query_events
 
 MODEL_NAME = "claude-opus-5-5"
@@ -67,9 +69,12 @@ def claude(model_name: str = MODEL_NAME) -> AnthropicModel:
     """Claude, with credentials found the way the Anthropic SDK finds them.
 
     AnthropicProvider on its own only looks for ANTHROPIC_API_KEY. The SDK's client also picks up a
-    sign-in from `ant auth login`, and only looks when the first request goes out.
+    sign-in from `ant auth login`, and only looks when the first request goes out. Its own retries are off,
+    since PatientModel does them.
     """
-    return AnthropicModel(model_name, provider=AnthropicProvider(anthropic_client=AsyncAnthropic()))
+    return AnthropicModel(
+        model_name, provider=AnthropicProvider(anthropic_client=AsyncAnthropic(max_retries=0))
+    )
 
 
 def model_named(name: str | None) -> Model:
@@ -84,6 +89,23 @@ def model_named(name: str | None) -> Model:
     if name.startswith("anthropic:"):
         return claude(name.removeprefix("anthropic:"))
     return infer_model(name)
+
+
+class ModelUnusable(Exception):
+    """A model that can't be used, with what to do about it."""
+
+
+def choose_model(name: str | None) -> Model:
+    """model_named, with every way it can fail as ModelUnusable."""
+    try:
+        return model_named(name)
+    except ImportError as error:
+        provider = str(name).partition(":")[0]
+        raise ModelUnusable(f"{name!r} needs its extra installed: uv sync --extra {provider}") from error
+    except UserError as error:
+        raise ModelUnusable(f"Can't use the model {name!r}: {error}") from error
+    except Exception as error:  # the provider's own client, e.g. a missing OPENAI_API_KEY
+        raise ModelUnusable(f"Can't use the model {name!r}: {type(error).__name__}: {error}") from error
 
 
 def instructions_for(app: str) -> str:
@@ -137,7 +159,7 @@ def _agent[OutputT](
 ) -> Agent[AnalystDeps, OutputT]:
     chosen = model if model is not None else claude()
     return Agent(
-        chosen,
+        PatientModel(chosen),
         name="analyst",
         deps_type=AnalystDeps,
         output_type=output,
