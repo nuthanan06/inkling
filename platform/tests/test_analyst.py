@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import cast
 
 import asyncpg
@@ -26,6 +27,8 @@ from inkling.analyst import INSTRUCTIONS, MODEL_NAME, build_analyst, claude
 from inkling.tools import AnalystDeps
 from tests.conftest import Database
 
+CONTEXT = "# Test app\n\nPeople export delegates."
+INKLING_MD = Path(__file__).resolve().parents[1] / "inkling.md"
 # For runs whose model never calls a tool, so nothing touches the database.
 NO_DATABASE = AnalystDeps(db=cast(asyncpg.Pool, None))
 
@@ -55,10 +58,10 @@ def test_each_request_carries_the_instructions_the_app_and_the_tool() -> None:
         seen.append(info)
         return ModelResponse(parts=[TextPart("ok")])
 
-    build_analyst(FunctionModel(answer)).run_sync("Anything broken?", deps=NO_DATABASE)
+    build_analyst(CONTEXT, FunctionModel(answer)).run_sync("Anything broken?", deps=NO_DATABASE)
 
     [info] = seen
-    assert info.instructions == INSTRUCTIONS
+    assert info.instructions == f"{INSTRUCTIONS}\n\n<app>\n{CONTEXT}\n</app>"
     [tool] = info.function_tools
     assert tool.name == "query_events"
     assert "analyst_events" in (tool.description or "")
@@ -69,11 +72,18 @@ def test_each_request_carries_the_instructions_the_app_and_the_tool() -> None:
     assert settings["anthropic_betas"] == ["server-side-fallback-2026-07-01"]
 
 
+def test_inkling_md_is_what_ask_reads_by_default() -> None:
+    text = INKLING_MD.read_text()
+
+    assert text.startswith("# SSICSIM admin portal")
+    assert "## What's normal" in text
+
+
 @pytest.mark.anyio
 async def test_the_analyst_queries_the_events_and_answers_from_them(
     database: Database, analyst_db: asyncpg.Pool
 ) -> None:
-    agent = build_analyst(query_then_answer("SELECT count(*) AS events FROM analyst_events"))
+    agent = build_analyst(CONTEXT, query_then_answer("SELECT count(*) AS events FROM analyst_events"))
 
     result = await agent.run("How many events are there?", deps=AnalystDeps(db=analyst_db))
 
@@ -115,7 +125,7 @@ def test_the_request_to_claude_asks_for_high_effort_and_refusal_fallbacks(
     )
     model = AnthropicModel(MODEL_NAME, provider=AnthropicProvider(anthropic_client=client))
 
-    assert build_analyst(model).run_sync("hello", deps=NO_DATABASE).output == "hi"
+    assert build_analyst(CONTEXT, model).run_sync("hello", deps=NO_DATABASE).output == "hi"
 
     [request] = sent
     body = json.loads(request.content)
@@ -128,9 +138,11 @@ def test_the_request_to_claude_asks_for_high_effort_and_refusal_fallbacks(
 
 
 def test_ask_answers_from_the_database(
-    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     questions: list[str] = []
+    context = tmp_path / "inkling.md"
+    context.write_text(CONTEXT)
     monkeypatch.setenv("ANALYST_DATABASE_URL", database.analyst_url)
 
     def noting_the_question(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -138,7 +150,7 @@ def test_ask_answers_from_the_database(
         questions.extend(str(part.content) for part in prompts)
         return answer_from_query("SELECT 41 + 1 AS answer", messages)
 
-    code = main(["ask", "What is it?"], model=FunctionModel(noting_the_question))
+    code = main(["ask", "What is it?", "--context", str(context)], model=FunctionModel(noting_the_question))
 
     assert code == 0
     assert questions == ["What is it?"]
@@ -152,6 +164,15 @@ def test_ask_needs_the_analyst_database(
 
     assert main(["ask", "Anything?"]) == 2
     assert "ANALYST_DATABASE_URL" in capsys.readouterr().err
+
+
+def test_ask_needs_the_context_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("ANALYST_DATABASE_URL", "postgresql://nobody@localhost/none")
+
+    assert main(["ask", "Anything?", "--context", str(tmp_path / "missing.md")]) == 2
+    assert "Can't read the app's context" in capsys.readouterr().err
 
 
 def test_setup_needs_an_admin_database(
