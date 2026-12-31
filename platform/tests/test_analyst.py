@@ -138,6 +138,8 @@ def test_the_request_to_claude_asks_for_high_effort_and_refusal_fallbacks(
     assert body["output_config"] == {"effort": "high"}
     assert body["fallbacks"] == "default"
     assert request.headers["anthropic-beta"] == "server-side-fallback-2026-07-01"
+    assert body["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
+    assert body["system"][0]["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
     assert body["system"][0]["text"].startswith(INSTRUCTIONS)
     assert [tool["name"] for tool in body["tools"]] == ["query_events"]
 

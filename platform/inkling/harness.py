@@ -20,7 +20,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.output import is_output_tool_part
 from pydantic_ai.run import AgentRunResult
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 
 from inkling.tools import DatabaseUnavailable
 
@@ -101,6 +101,7 @@ async def run[DepsT, OutputT](
     deps: DepsT,
     *,
     max_steps: int = MAX_STEPS,
+    usage: RunUsage | None = None,
     out: TextIO | None = None,
     heading: str = "Question",
 ) -> AgentRunResult[OutputT] | None:
@@ -108,6 +109,8 @@ async def run[DepsT, OutputT](
 
     Returns None when the run stops without an answer: it reached `max_steps`, a tool kept failing
     after the model's tries to fix it, or the database or the model's API failed. What happened is printed.
+
+    Pass a `usage` to have it filled in as the run goes, which also counts a run that stops.
     """
     printer = Printer(out if out is not None else sys.stdout)
     printer.line(f"── {heading}")
@@ -115,7 +118,7 @@ async def run[DepsT, OutputT](
     # A step is one model reply. Each may call several tools at once, so tool calls get more room.
     limits = UsageLimits(request_limit=max_steps, tool_calls_limit=3 * max_steps)
     try:
-        async with agent.iter(question, deps=deps, usage_limits=limits) as agent_run:
+        async with agent.iter(question, deps=deps, usage=usage, usage_limits=limits) as agent_run:
             async for node in agent_run:
                 if Agent.is_call_tools_node(node):
                     printer.response(node.model_response)
