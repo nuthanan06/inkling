@@ -6,6 +6,7 @@ when the evidence check runs its query again."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,33 @@ def test_a_finding_needs_evidence_unless_data_is_missing() -> None:
 
     missing = Finding.model_validate(finding(verdict="missing_data", evidence=[], missing="export_type"))
     assert missing.evidence == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "said"),
+    [
+        ({"evidence_against": "placeholder"}, "evidence_against is only a placeholder"),
+        ({"scope": " Placeholder.\n"}, "scope is only a placeholder"),
+        (
+            {"summary": 'Exports fail.</summary>\n<parameter name="scope">All'},
+            "summary has `<parameter` in it",
+        ),
+        (
+            {"evidence": [{"claim": "placeholder", "sql": COUNT, "numbers": [3]}]},
+            "evidence.0.claim is only a placeholder",
+        ),
+        ({"code": [{"path": "a.py", "line": 1, "why": "<PARAMETER"}]}, "code.0.why has `<parameter` in it"),
+        ({"verdict": "missing_data", "missing": "placeholder"}, "missing is only a placeholder"),
+    ],
+)
+def test_a_finding_has_to_be_written_out(changes: dict[str, Any], said: str) -> None:
+    with pytest.raises(ValidationError, match=re.escape(said)):
+        Finding.model_validate(finding(**changes))
+
+
+def test_a_finding_may_mention_a_placeholder() -> None:
+    told = "The export writes the placeholder text TBD for <missing> names."
+    assert Finding.model_validate(finding(explanation=told)).explanation == told
 
 
 def test_a_finding_reads_as_text() -> None:
@@ -166,7 +194,9 @@ def test_investigate_takes_a_signal_file(
     code = main(["investigate", str(signal), "--context", str(app)], model=investigating(finding()))
 
     assert code == 0
-    assert "── Finding, after 2 steps\n  REAL: Exports fail." in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "── Finding, after 2 steps\n  REAL: Exports fail." in printed
+    assert re.match(r"── Signal\n  <now>\w+, [\d-]+ [\d:]+ UTC \(UTC\+00:00\)</now>\n", printed)
 
 
 @pytest.mark.parametrize(

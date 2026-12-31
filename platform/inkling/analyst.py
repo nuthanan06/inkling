@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import warnings
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from anthropic import AsyncAnthropic
 from pydantic_ai import Agent, Tool, ToolOutput
@@ -87,6 +90,22 @@ def instructions_for(app: str) -> str:
     """prompt.md, then inkling.md in <inkling>, then the app's own file (e.g. apps/ssicsim.md) in <app>."""
     inkling = INKLING_MD.read_text().strip()
     return f"{INSTRUCTIONS}\n\n<inkling>\n{inkling}\n</inkling>\n\n<app>\n{app.strip()}\n</app>"
+
+
+def at_time(prompt: str, now: datetime, app: str) -> str:
+    """A question or a signal with the current time ahead of it, in the timezone the app's file gives
+    (`Timezone: America/Toronto`), or UTC.
+
+    It's in the message rather than the instructions, which stay the same from run to run so they can be
+    cached. `now` needs a timezone.
+    """
+    if now.tzinfo is None:
+        raise ValueError("now needs a timezone")
+    named = re.search(r"^Timezone: *([\w+-]+(?:/[\w+-]+)*)", app, re.MULTILINE)
+    zone = ZoneInfo(named[1]) if named else UTC
+    local = now.astimezone(zone)
+    name = named[1] if named else "UTC"
+    return f"<now>{local:%A, %Y-%m-%d %H:%M} {name} (UTC{local:%:z})</now>\n\n{prompt}"
 
 
 def build_analyst(app: str, model: Model | None = None) -> Agent[AnalystDeps, str]:

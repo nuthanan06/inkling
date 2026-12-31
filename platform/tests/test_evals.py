@@ -23,7 +23,7 @@ from pydantic_ai.usage import RequestUsage
 from evals import run
 from evals.cases import APP_FILE, CASES, CODE, DEPLOY, HOLIDAYS, NOW, TORONTO, VERSION, Case, world
 from evals.database import case_database
-from inkling.analyst import instructions_for, model_named
+from inkling.analyst import at_time, instructions_for, model_named
 from inkling.models import Finding
 from inkling.tools import QueryLimits, fetch_rows
 from tests.conftest import Database
@@ -240,7 +240,9 @@ def test_a_right_analyst_passes_every_case(
     results = json.loads(saved.read_text())["results"]
     assert len(results) == 8
     assert results[0]["finding"]["verdict"] == "real"
-    assert results[0]["transcript"].startswith("── Signal\n")
+    # The fixed end of the cases' fortnight, not the real time.
+    now = "<now>Tuesday, 2026-12-29 23:30 America/Toronto (UTC-05:00)</now>"
+    assert all(result["transcript"].startswith(f"── Signal\n  {now}\n") for result in results)
 
 
 def test_a_crash_keeps_the_runs_before_it(
@@ -348,7 +350,7 @@ async def test_nothing_the_analyst_sees_says_its_a_test(database: Database) -> N
     seen = {str(path.relative_to(CODE)): path.read_text() for path in CODE.rglob("*") if path.is_file()}
     seen |= {str(path.relative_to(CODE)): path.name for path in CODE.rglob("*") if path.is_dir()}
     for case in CASES:
-        seen[f"{case.name}'s signal"] = case.signal.prompt()
+        seen[f"{case.name}'s signal"] = at_time(case.signal.prompt(), NOW, APP_FILE.read_text())
         seen[f"{case.name}'s events"] = json.dumps(case.events())
     async with case_database(database.admin_url, []) as url:
         conn = await asyncpg.connect(url)

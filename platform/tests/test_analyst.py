@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -23,7 +25,16 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from inkling.__main__ import main
-from inkling.analyst import INKLING_MD, INSTRUCTIONS, MODEL_NAME, SETTINGS, build_analyst, claude, model_named
+from inkling.analyst import (
+    INKLING_MD,
+    INSTRUCTIONS,
+    MODEL_NAME,
+    SETTINGS,
+    at_time,
+    build_analyst,
+    claude,
+    model_named,
+)
 from inkling.tools import AnalystDeps
 from tests.conftest import Database
 
@@ -160,11 +171,32 @@ def test_ask_answers_from_the_database(
     code = main(["ask", "What is it?", "--context", str(context)], model=FunctionModel(noting_the_question))
 
     assert code == 0
-    assert questions == ["What is it?"]
+    [asked] = questions
+    given = re.fullmatch(r"<now>\w+, ([\d-]+ [\d:]+) UTC \(UTC\+00:00\)</now>\n\nWhat is it\?", asked)
+    assert given is not None, asked
+    assert abs(datetime.now(UTC) - datetime.fromisoformat(f"{given[1]}+00:00")) < timedelta(minutes=2)
     printed = capsys.readouterr().out
-    assert printed.startswith("── Question\n  What is it?\n── Step 1")
+    assert printed.startswith("── Question\n  <now>")
+    assert "</now>\n\n  What is it?\n── Step 1" in printed
     assert "  calls query_events:\n    SELECT 41 + 1 AS answer\n" in printed
     assert "── Answer, after 2 steps\n  From the events:\n  1 row.\n  answer\n  42\n" in printed
+
+
+def test_the_time_is_given_in_the_apps_timezone() -> None:
+    # Already the 30th in UTC, but still the 29th for the app's users.
+    now = datetime(2026, 12, 30, 4, 30, tzinfo=UTC)
+
+    assert at_time("Why?", now, "# App\n\nTimezone: America/Toronto.\n") == (
+        "<now>Tuesday, 2026-12-29 23:30 America/Toronto (UTC-05:00)</now>\n\nWhy?"
+    )
+    assert at_time("Why?", now, "# App").startswith("<now>Wednesday, 2026-12-30 04:30 UTC (UTC+00:00)</now>")
+    with pytest.raises(ValueError, match="needs a timezone"):
+        at_time("Why?", datetime(2026, 12, 30), "# App")
+
+
+def test_the_prompt_counts_dates_from_the_time_its_given() -> None:
+    assert "count back from the time in `<now>`" in INSTRUCTIONS
+    assert "use `now()` in SQL" not in INSTRUCTIONS
 
 
 def test_ask_needs_the_analyst_database(
@@ -183,6 +215,17 @@ def test_ask_needs_the_context_file(
 
     assert main(["ask", "Anything?", "--context", str(tmp_path / "missing.md")]) == 2
     assert "Can't read the app's file" in capsys.readouterr().err
+
+
+def test_ask_says_when_the_apps_timezone_isnt_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("ANALYST_DATABASE_URL", "postgresql://nobody@localhost/none")
+    context = tmp_path / "app.md"
+    context.write_text("# App\n\nTimezone: America/Torronto.\n")
+
+    assert main(["ask", "Anything?", "--context", str(context)]) == 2
+    assert "America/Torronto" in capsys.readouterr().err
 
 
 def test_setup_needs_an_admin_database(

@@ -35,10 +35,10 @@ from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RequestUsage, RunUsage
 
-from evals.cases import APP_FILE, CASES, CODE, Case
+from evals.cases import APP_FILE, CASES, CODE, NOW, Case
 from evals.database import case_database
 from inkling import harness
-from inkling.analyst import build_investigator, model_named
+from inkling.analyst import at_time, build_investigator, model_named
 from inkling.models import Finding
 from inkling.tools import AnalystDeps, DatabaseUnavailable
 
@@ -98,7 +98,7 @@ async def run_case(
                 try:
                     result = await harness.run(
                         agent,
-                        case.signal.prompt(),
+                        at_time(case.signal.prompt(), NOW, app),
                         deps,
                         max_steps=STEPS,
                         usage=usage,

@@ -8,7 +8,9 @@ import asyncio
 import os
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfoNotFoundError
 
 import asyncpg
 from pydantic import ValidationError
@@ -17,7 +19,7 @@ from pydantic_ai.models import Model
 
 from inkling import harness
 from inkling.access import setup_analyst
-from inkling.analyst import build_analyst, build_investigator, model_named
+from inkling.analyst import at_time, build_analyst, build_investigator, model_named
 from inkling.models import Signal
 from inkling.tools import AnalystDeps
 
@@ -117,6 +119,12 @@ async def _run(
     except OSError as error:
         print(f"Can't read the app's file at {context_path}: {error.strerror}.", file=sys.stderr)
         return 2
+    asked = question.prompt() if isinstance(question, Signal) else question
+    try:
+        prompt = at_time(asked, datetime.now(UTC), context)
+    except ZoneInfoNotFoundError as error:
+        print(f"The Timezone in {context_path} isn't one: {error.args[0]}.", file=sys.stderr)
+        return 2
     try:
         pool = await asyncpg.create_pool(url, min_size=1, max_size=2)
     except (OSError, asyncpg.PostgresError) as error:
@@ -126,11 +134,9 @@ async def _run(
         deps = AnalystDeps(db=pool, code=code)
         if isinstance(question, Signal):
             investigator = build_investigator(context, model)
-            found = await harness.run(
-                investigator, question.prompt(), deps, max_steps=max_steps, heading="Signal"
-            )
+            found = await harness.run(investigator, prompt, deps, max_steps=max_steps, heading="Signal")
             return 0 if found is not None else 1
-        result = await harness.run(build_analyst(context, model), question, deps, max_steps=max_steps)
+        result = await harness.run(build_analyst(context, model), prompt, deps, max_steps=max_steps)
     finally:
         await pool.close()
     return 0 if result is not None else 1

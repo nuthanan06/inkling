@@ -7,7 +7,8 @@ submit_finding tool, and a finding that doesn't fit goes back to the model with 
 from __future__ import annotations
 
 import textwrap
-from typing import Literal, Self
+from collections.abc import Iterator
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -59,6 +60,15 @@ class CodeRef(BaseModel):
     why: str = Field(min_length=1, description="What this line has to do with the finding.")
 
 
+def _texts(value: Any, where: str = "") -> Iterator[tuple[str, str]]:
+    """Every string in a dumped model, with where it is, such as `evidence.0.claim`."""
+    if isinstance(value, str):
+        yield where, value
+    elif isinstance(value, dict | list):
+        for key, item in value.items() if isinstance(value, dict) else enumerate(value):
+            yield from _texts(item, f"{where}.{key}" if where else str(key))
+
+
 class Finding(BaseModel):
     """The analyst's answer to a signal: whether it's real, why, and what shows it."""
 
@@ -96,6 +106,20 @@ class Finding(BaseModel):
     missing: str | None = Field(
         description='For "missing_data": the event or property that would settle it. Otherwise null.',
     )
+
+    @model_validator(mode="after")
+    def _is_written_out(self) -> Self:
+        """No field was filled in just to get past the schema, or cut short by a malformed tool call, which
+        leaves the call's own markup, such as `<parameter name="scope">`, in the text."""
+        problems = []
+        for where, text in _texts(self.model_dump()):
+            if "<parameter" in text.lower():
+                problems.append(f"{where} has `<parameter` in it, so the call was malformed")
+            elif text.strip().strip("\"'`.<>[]()").lower() == "placeholder":
+                problems.append(f"{where} is only a placeholder")
+        if problems:
+            raise ValueError(f"{'; '.join(problems)}. Submit it again with every field written out in full.")
+        return self
 
     @model_validator(mode="after")
     def _fits_the_verdict(self) -> Self:

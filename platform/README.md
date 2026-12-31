@@ -40,7 +40,7 @@ export ANALYST_DATABASE_URL=postgresql://inkling_analyst_ssicsim@localhost/inkli
 uv run inkling ask "How long does the delegates table take to load, and is that normal?"
 ```
 
-The analyst's instructions are `inkling/prompt.md`, then `inkling.md` in `<inkling>`, then the app's file in `<app>`: `apps/ssicsim.md` unless you pass `--context`.
+Each question and signal starts with the current time in `<now>`, in the timezone the app's file gives, and the analyst counts "last week" back from that. The analyst's instructions are `inkling/prompt.md`, then `inkling.md` in `<inkling>`, then the app's file in `<app>`: `apps/ssicsim.md` unless you pass `--context`.
 
 `ask` prints every step of the loop as it happens: what the model thinks (a summary), what it says, each query it runs and what came back, and the tokens each step used:
 
@@ -112,7 +112,7 @@ Every field is required, even those that can be empty: strict mode only makes Cl
 
 A finding that doesn't fit goes back to the model with the reason, up to 3 times in a row. Two checks:
 
-- **Its shape.** For example, a `real` finding needs evidence, and a `missing_data` finding needs `missing`.
+- **Its shape.** For example, a `real` finding needs evidence, and a `missing_data` finding needs `missing`. No text can be just "placeholder" or contain `<parameter`, which a malformed tool call leaves behind.
 - **Its numbers** (`inkling/evidence.py`). Each evidence query is run again, and every number listed for it must be in the result, as written or rounded to as many decimals as the quote has. A rate can also be quoted as a percentage, so 0.6667 can be quoted as 0.67, 0.7 or 66.7, but 1,113 can't be quoted as 1,100. A wrong number goes back with the query's real result, so the model can see what it should have said.
 
 The numbers check catches a number the model misread, rounded too far or made up, and a query it changed after running it. It can't catch a true number that doesn't mean what the claim says; that's what the evals are for.
