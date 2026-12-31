@@ -13,7 +13,7 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate` and `inkling setup-analyst` |
 | `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
 | `inkling/prompt.md` | The analyst's own instructions |
-| `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events and what's normal. For now, the SSICSIM admin portal |
+| `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events, what's normal and its targets. For now, the SSICSIM admin portal |
 | `scripts/seed_portal_events.py` | Two weeks of normal portal use, sent through a collector |
 
 ## Asking a question
@@ -66,7 +66,7 @@ A tool's result is cut to 12 lines in print; the model gets all of it.
 
 - **Step limit.** A step is one reply from the model. After 20 (`--max-steps` to change it), or 60 tool calls, the run stops and says so.
 - **Errors the model can fix go back to it.** A query with a mistake, such as an unknown column, a syntax error, a bad cast, a table it can't read, a write, two statements, or one that runs past 5 seconds, comes back to the model as Postgres's own message, plus a pointer where it helps ("Only the view analyst_events can be read."). It then tries again. After 3 failed tries in a row, the run stops.
-- **Errors it can't fix stop the run.** If the database is down or a connection is lost, the run stops at once, and the model isn't asked about it.
+- **Errors it can't fix stop the run.** If the database is down or a connection is lost, the run stops at once, and the model isn't asked about it. The same goes for an error from the model's API, such as a bad key.
 
 `ask` exits with 0 after an answer, 1 when the run stopped without one, and 2 for a usage mistake such as a missing `ANALYST_DATABASE_URL`. Claude is reached with the Anthropic SDK's own credentials: a sign-in from Anthropic's CLI (`ant auth login`), or `ANTHROPIC_API_KEY`.
 
