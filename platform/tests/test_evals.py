@@ -15,6 +15,7 @@ from typing import Any
 import asyncpg
 import pytest
 from jsonschema import Draft202012Validator
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
@@ -22,7 +23,7 @@ from pydantic_ai.usage import RequestUsage
 from evals import run
 from evals.cases import APP_FILE, CASES, CODE, DEPLOY, HOLIDAYS, NOW, VERSION, Case, world
 from evals.database import case_database
-from inkling.analyst import instructions_for
+from inkling.analyst import instructions_for, model_named
 from inkling.models import Finding
 from inkling.tools import QueryLimits, fetch_rows
 from tests.conftest import Database
@@ -209,7 +210,7 @@ def test_a_right_analyst_passes_every_case(
     printed = capsys.readouterr().out
     assert code == 0
     assert "  export   run 1/2  right: right  (1 steps," in printed
-    assert "holiday   not_real   2/2    not_real 2" in printed
+    assert "holiday   not_real   2/2    passed        not_real 2" in printed
     assert "Every case passed: 2 of 2 runs right each." in printed
     [saved] = tmp_path.glob("*.json")
     results = json.loads(saved.read_text())["results"]
@@ -263,8 +264,59 @@ def test_max_cost_stops_before_the_next_run_and_counts_runs_without_a_finding(
     assert code == 1
     assert "run 1/5  WRONG: stopped without a finding  (2 steps, 2,000 tokens in, 1,600 of them" in printed
     assert "Stopped: $1.00 spent, and --max-cost is $0.9." in printed
+    # 2 wrong of 5 already rules out 4 right; the other cases never ran, which isn't a failure.
+    assert "export    real       0/2    failed        stopped 2\n" in printed
+    assert "slow      real       -      not run\n" in printed
+    assert "No result for slow, email, holiday: the evals stopped first." in printed
     [saved] = tmp_path.iterdir()
     assert [r["cost"] for r in json.loads(saved.read_text())["results"]] == [0.5, 0.5]
+
+
+def test_an_outage_isnt_scored_and_stops_the_evals(
+    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("EVAL_DATABASE_URL", database.admin_url)
+    right = analyst(RIGHT).function
+    assert right is not None
+    calls = 0
+
+    def goes_down(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise ModelHTTPError(401, "claude", {"message": "invalid x-api-key"})
+        reply = right(messages, info)
+        assert isinstance(reply, ModelResponse)
+        return reply
+
+    code = run.main(["--runs", "5", "--results", str(tmp_path)], model=FunctionModel(goes_down))
+
+    printed = capsys.readouterr().out
+    assert calls == 2
+    assert code == 3
+    assert "run 2/5  ERROR: ModelHTTPError: status_code: 401" in printed
+    assert "WRONG" not in printed and "Not every case passed" not in printed
+    assert "export    real       1/1    not finished  real 1\n" in printed
+    assert "holiday   not_real   -      not run\n" in printed
+    [saved] = tmp_path.iterdir()
+    assert [r["error"] is None for r in json.loads(saved.read_text())["results"]] == [True, False]
+
+
+def test_max_cost_needs_a_known_price(
+    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("EVAL_DATABASE_URL", database.admin_url)
+    limited = ["--runs", "5", "--max-cost", "2", "--results", str(tmp_path)]
+
+    assert run.main([*limited, "--model", "anthropic:claude-unheard-of"]) == 2
+    assert "--max-cost can't work with claude-unheard-of" in capsys.readouterr().err
+    assert run.has_price(model_named(None)) and run.has_price(model_named("anthropic:claude-haiku-5-5"))
+
+    # And if a price only turns out to be missing after a run, that run is the last.
+    assert run.main(limited, model=analyst(RIGHT)) == 3
+    printed = capsys.readouterr().out
+    assert "Stopped: that run's cost is unknown, so --max-cost can't work." in printed
+    assert "run 2/5" not in printed
 
 
 @pytest.mark.anyio

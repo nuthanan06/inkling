@@ -102,6 +102,7 @@ async def run[DepsT, OutputT](
     *,
     max_steps: int = MAX_STEPS,
     usage: RunUsage | None = None,
+    raise_outages: bool = False,
     out: TextIO | None = None,
     heading: str = "Question",
 ) -> AgentRunResult[OutputT] | None:
@@ -110,7 +111,9 @@ async def run[DepsT, OutputT](
     Returns None when the run stops without an answer: it reached `max_steps`, a tool kept failing
     after the model's tries to fix it, or the database or the model's API failed. What happened is printed.
 
-    Pass a `usage` to have it filled in as the run goes, which also counts a run that stops.
+    Pass a `usage` to have it filled in as the run goes, which also counts a run that stops. With
+    `raise_outages`, a DatabaseUnavailable or ModelAPIError is raised after it's printed, for a caller
+    that has to tell an outage from an agent that gave up.
     """
     printer = Printer(out if out is not None else sys.stdout)
     printer.line(f"── {heading}")
@@ -129,9 +132,13 @@ async def run[DepsT, OutputT](
         return None
     except DatabaseUnavailable as error:
         printer.stopped(f"The database failed, which no change to the query can fix: {error}")
+        if raise_outages:
+            raise
         return None
     except ModelAPIError as error:
         printer.stopped(f"Couldn't get a reply from the model: {error}")
+        if raise_outages:
+            raise
         return None
     except UnexpectedModelBehavior as error:
         # Raised when a tool still fails after its retries, among other things the model got wrong.

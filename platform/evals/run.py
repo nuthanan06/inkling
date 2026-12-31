@@ -8,7 +8,10 @@ dropped afterwards. Every run is a real investigation with the chosen model, so 
 
 A run is right when its verdict is the case's, and for a real bug, when the finding names the file the
 bug is in. A run that stops without a finding is wrong. A case passes when at least 4 runs in 5 are
-right; the exit code is 0 only if every case passes.
+right.
+
+If the model's API or the database fails, that run isn't scored and the evals stop. The exit code is 0
+if every case passed, 1 if one failed, 2 for a usage mistake, and 3 if none failed but some didn't finish.
 """
 
 from __future__ import annotations
@@ -27,16 +30,17 @@ from pathlib import Path
 from typing import Any
 
 import asyncpg
-from pydantic_ai.exceptions import UserError
+from pydantic_ai.exceptions import ModelAPIError, UserError
+from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import Model
-from pydantic_ai.usage import RunUsage
+from pydantic_ai.usage import RequestUsage, RunUsage
 
 from evals.cases import APP_FILE, CASES, CODE, Case
 from evals.database import case_database
 from inkling import harness
 from inkling.analyst import build_investigator, model_named
 from inkling.models import Finding
-from inkling.tools import AnalystDeps
+from inkling.tools import AnalystDeps, DatabaseUnavailable
 
 PASS_SHARE = 0.8
 """A case passes when at least this share of its runs is right: 4 of 5."""
@@ -58,6 +62,8 @@ class Run:
     output_tokens: int
     cost: float | None
     """In US dollars, by Pydantic AI's price list; None for a model that isn't on it."""
+    error: str | None
+    """The outage that ended the run, if one did. Such a run isn't scored."""
     finding: dict[str, Any] | None
     transcript: str
 
@@ -88,17 +94,24 @@ async def run_case(
                 agent = build_investigator(app, model)
                 deps = AnalystDeps(db=pool, code=CODE)
                 usage = RunUsage()
-                result = await harness.run(
-                    agent,
-                    case.signal.prompt(),
-                    deps,
-                    max_steps=STEPS,
-                    usage=usage,
-                    out=transcript,
-                    heading="Signal",
-                )
-                finding = result.output if result is not None else None
-                right, why = grade(case, finding)
+                error = finding = None
+                try:
+                    result = await harness.run(
+                        agent,
+                        case.signal.prompt(),
+                        deps,
+                        max_steps=STEPS,
+                        usage=usage,
+                        raise_outages=True,
+                        out=transcript,
+                        heading="Signal",
+                    )
+                    finding = result.output if result is not None else None
+                    right, why = grade(case, finding)
+                    label = "right" if right else "WRONG"
+                except (ModelAPIError, DatabaseUnavailable) as outage:
+                    error = f"{type(outage).__name__}: {outage}"
+                    right, why, label = False, error, "ERROR"
                 run = Run(
                     case=case.name,
                     run=number,
@@ -110,11 +123,12 @@ async def run_case(
                     cached_tokens=usage.cache_read_tokens,
                     output_tokens=usage.output_tokens,
                     cost=float(usage.cost) if usage.cost is not None else None,
+                    error=error,
                     finding=finding.model_dump() if finding else None,
                     transcript=transcript.getvalue(),
                 )
                 print(
-                    f"  {case.name:<8} run {number}/{runs}  {'right' if right else 'WRONG'}: {why}  "
+                    f"  {case.name:<8} run {number}/{runs}  {label}: {why}  "
                     f"({run.steps} steps, {run.input_tokens:,} tokens in, "
                     f"{run.cached_tokens:,} of them cached, {run.output_tokens:,} out, {_dollars(run.cost)})",
                     file=out,
@@ -130,20 +144,45 @@ def _dollars(cost: float | None) -> str:
     return "cost unknown" if cost is None else f"${cost:.2f}" if cost >= 0.1 else f"${cost:.4f}"
 
 
-def summary(cases: Sequence[Case], results: Sequence[Run], runs: int) -> tuple[str, bool]:
+def summary(cases: Sequence[Case], results: Sequence[Run], runs: int) -> tuple[str, int]:
+    """The table of cases, and the exit code. Runs that hit an outage aren't scored, and a case that was
+    cut short passes or fails only if the runs it did get already settle it."""
     needed = math.ceil(PASS_SHARE * runs)
-    lines = [f"{'Case':<8}  {'Expected':<9}  Right  Verdicts", "-" * 60]
-    every = True
+    lines = [f"{'Case':<8}  {'Expected':<9}  Right  {'Result':<12}  Verdicts", "-" * 72]
+    outcomes = {}
     for case in cases:
-        mine = [r for r in results if r.case == case.name]
-        right = sum(r.right for r in mine)
-        every &= right >= needed
-        verdicts = ", ".join(f"{v} {n}" for v, n in _counts(r.verdict or "stopped" for r in mine).items())
-        lines.append(f"{case.name:<8}  {case.expected:<9}  {right}/{len(mine):<3}  {verdicts}")
-    lines.append(
-        f"\n{'Every case passed' if every else 'Not every case passed'}: {needed} of {runs} runs right each."
-    )
-    return "\n".join(lines), every
+        scored = [r for r in results if r.case == case.name and r.error is None]
+        right = sum(r.right for r in scored)
+        if right >= needed:
+            outcome = "passed"
+        elif len(scored) - right > runs - needed:
+            outcome = "failed"
+        else:
+            outcome = "not finished" if scored else "not run"
+        outcomes[case.name] = outcome
+        share = f"{right}/{len(scored)}" if scored else "-"
+        verdicts = ", ".join(f"{v} {n}" for v, n in _counts(r.verdict or "stopped" for r in scored).items())
+        lines.append(f"{case.name:<8}  {case.expected:<9}  {share:<5}  {outcome:<12}  {verdicts}".rstrip())
+    unfinished = [name for name, outcome in outcomes.items() if outcome.startswith("not ")]
+    if "failed" in outcomes.values():
+        lines.append(f"\nNot every case passed: each needs {needed} of {runs} runs right.")
+    elif not unfinished:
+        lines.append(f"\nEvery case passed: {needed} of {runs} runs right each.")
+    if unfinished:
+        lines.append(f"\nNo result for {', '.join(unfinished)}: the evals stopped first.")
+    return "\n".join(lines), 1 if "failed" in outcomes.values() else 3 if unfinished else 0
+
+
+def has_price(model: Model) -> bool:
+    """Whether --max-cost can work: Pydantic AI knows the model's price, or OpenRouter will report it."""
+    if model.system == "openrouter":
+        return True
+    tokens = RequestUsage(input_tokens=1000, output_tokens=1000)
+    try:
+        ModelResponse(parts=[], usage=tokens, model_name=model.model_name, provider_name=model.system).cost()
+    except LookupError:
+        return False
+    return True
 
 
 def _counts(values: Any) -> dict[str, int]:
@@ -172,10 +211,10 @@ async def evaluate(
     results_dir.mkdir(parents=True, exist_ok=True)
     saved = results_dir / f"{datetime.now(UTC):%Y-%m-%dT%H-%M-%SZ}.json"
 
-    def spent() -> float:
-        return sum(run.cost or 0 for run in results)
+    stopped: str | None = None
 
     def done(run: Run) -> bool:
+        nonlocal stopped
         # Saved after every run, not at the end: a crash or Ctrl-C mustn't lose runs already paid for.
         results.append(run)
         text = json.dumps(
@@ -186,18 +225,26 @@ async def evaluate(
         partial = saved.with_suffix(".tmp")
         partial.write_text(text)
         partial.replace(saved)
-        return max_cost is None or spent() < max_cost
+        spent = sum(run.cost or 0 for run in results)
+        if run.error is not None:
+            stopped = "the model's API or the database failed, so that run isn't scored."
+        elif max_cost is not None and run.cost is None:
+            stopped = "that run's cost is unknown, so --max-cost can't work."
+        elif max_cost is not None and spent >= max_cost:
+            stopped = f"{_dollars(spent)} spent, and --max-cost is ${max_cost:g}."
+        return stopped is None
 
     for case in cases:
         await run_case(case, runs=runs, model=model, admin_url=admin_url, done=done, out=out)
-        if max_cost is not None and spent() >= max_cost:
-            print(f"\nStopped: {_dollars(spent())} spent, and --max-cost is ${max_cost:g}.", file=out)
+        if stopped is not None:
             break
-    text, every = summary(cases, results, runs)
+    if stopped is not None and (len(results) < len(cases) * runs or results[-1].error is not None):
+        print(f"\nStopped: {stopped}", file=out)
+    text, code = summary(cases, results, runs)
     costs = [run.cost for run in results if run.cost is not None]
     total = _dollars(sum(costs) if costs else None)
     print(f"\n{text}\n\nTotal: {total}. Each run's finding and transcript: {saved}", file=out)
-    return 0 if every else 1
+    return code
 
 
 def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> int:
@@ -230,6 +277,13 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
             model = model_named(args.model)
         except (ImportError, UserError) as error:
             print(f"Can't use the model {args.model!r}: {error}", file=sys.stderr)
+            return 2
+        if args.max_cost is not None and not has_price(model):
+            print(
+                f"--max-cost can't work with {model.model_name}: Pydantic AI doesn't know its price. "
+                "Leave --max-cost out to run without a limit.",
+                file=sys.stderr,
+            )
             return 2
     cases = [c for c in CASES if not args.case or c.name in args.case]
     return asyncio.run(
