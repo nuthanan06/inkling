@@ -27,6 +27,8 @@ Every case starts from the same fortnight of portal use:
 
 `portal/` is a stand-in for the portal's code at 2.4.0, written for the evals rather than copied from the real portal. It has all three bugs. Its comments and `CHANGELOG.md` read the way a developer would write them; they don't say where the bugs are, and nothing the analyst can see may hint that this is a test: not the folder, the events, the signals or the database's names. `test_evals.py` checks.
 
+The server half runs, with SQLite for its database and tests of its own in `portal/tests`. They pass with all three bugs in, as they would in a real app where the bugs shipped. `hidden/` has one more test for each bug, which fails until the bug is fixed. No agent ever sees those: they're for grading a fix.
+
 ## The cases
 
 | Case | Signal | Right answer | What the events show |

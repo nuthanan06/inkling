@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+import subprocess
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
@@ -20,6 +22,20 @@ from inkling.access import setup_analyst
 models.ALLOW_MODEL_REQUESTS = False
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "collector" / "collector" / "migrations"
+
+
+def _docker_runs() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    try:
+        return subprocess.run(["docker", "version"], capture_output=True, timeout=20).returncode == 0
+    except subprocess.TimeoutExpired:  # as it does while Docker is starting or stopping
+        return False
+
+
+if os.environ.get("CI") and not _docker_runs():
+    raise RuntimeError("Docker isn't running: CI must run the sandbox's tests")
+needs_docker = pytest.mark.skipif(not _docker_runs(), reason="start Docker to run the sandbox's tests")
 
 
 @pytest.fixture

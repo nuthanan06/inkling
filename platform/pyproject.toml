@@ -43,5 +43,5 @@ testpaths = ["tests"]
 [tool.mypy]
 strict = true
 files = ["inkling", "tests", "scripts", "evals"]
-# The evals' portal is code for the analyst to read, not to run, so it's left as it is.
-exclude = ["^evals/portal/"]
+# The evals' portal is another app, with its own style, and the hidden tests run inside it.
+exclude = ["^evals/portal/", "^evals/hidden/"]
