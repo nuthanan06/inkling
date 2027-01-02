@@ -14,9 +14,10 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/sql_check.py` | Checks the model's SQL before it runs: one `SELECT` that reads only `analyst_events` |
 | `inkling/outages.py` | What happens when the model's API or Postgres fails: wait, or stop and say why |
 | `inkling/store.py`, `inkling/sql/migrations/` | Saves every run and step to Postgres, as they happen |
-| `inkling/show.py` | Saved runs as text, for `inkling runs` |
+| `inkling/signals.py` | Signals waiting their turn, and approving or rejecting what was found |
+| `inkling/show.py` | Saved runs, signals and findings as text |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
-| `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate`, `inkling runs` and `inkling setup-analyst` |
+| `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate`, `inkling runs`, the commands for signals and findings, and `inkling setup-analyst` |
 | `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
 | `inkling/prompt.md` | The analyst's own instructions |
 | `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events, what's normal and its targets. For now, the SSICSIM admin portal |
@@ -84,7 +85,7 @@ uv run inkling runs 12    # one run in full
 - **A killed run keeps its steps.** A step is saved when the model replies, before its tools run, and again when they're back. A run that was killed can't say so: it stays `running`, and is listed as `running? (quiet)` after 15 minutes without a step.
 - **If saving fails, the run stops**, rather than spend money on a run nobody can look back at. An answer that's already there is still printed.
 
-The analyst's role can't read either table.
+The analyst's role can't read these tables, nor `signals` below.
 
 ### When a run stops without an answer
 
@@ -151,6 +152,30 @@ Not every number in a claim is a measurement, so a few are treated differently: 
 The numbers check catches a number the model misread, rounded too far or made up, and a query it changed after running it. It can't catch a true number that doesn't mean what the claim says; that's what the evals are for.
 
 An investigation gets 30 steps (`--max-steps`).
+
+### Signals and approval
+
+A signal can also wait its turn in the table `signals`, which needs `DATABASE_URL`:
+
+```sh
+uv run inkling add-signal signal.json   # --app, ssicsim unless you say
+uv run inkling signals                  # the newest 20, and where each one is
+uv run inkling findings                 # what's waiting for you (--all for the rest)
+uv run inkling findings 12              # one in full, with its evidence
+uv run inkling approve 12
+uv run inkling reject 12 --reason "That was our load test."
+```
+
+| Status | What it means |
+| --- | --- |
+| `pending` | Waiting to be investigated |
+| `running` | Being investigated |
+| `needs_approval` | A `real` finding is waiting for you |
+| `approved`, `rejected` | You decided. It can't be changed after, and a rejection keeps its reason |
+| `closed` | The finding was `not_real` or `missing_data`, so there's nothing to approve |
+| `failed` | It ended without a finding, with the reason |
+
+The number is the signal's, not the run's.
 
 ### Looking at the code
 

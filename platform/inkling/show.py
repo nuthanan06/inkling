@@ -26,11 +26,7 @@ def runs(rows: Sequence[asyncpg.Record]) -> str:
         started = f"{row['started_at'].astimezone():%b %d %H:%M}"
         about = _about(row)
         table.append((str(row["id"]), started, _status(row), str(row["steps"]), dollars(row["cost"]), about))
-    widths = [max(len(line[i]) for line in table) for i in range(5)]
-    return "\n".join(
-        "  ".join([*(cell.ljust(width) for cell, width in zip(line, widths, strict=False)), line[5]])
-        for line in table
-    )
+    return _columns(table)
 
 
 def run(row: asyncpg.Record, steps: Sequence[asyncpg.Record]) -> str:
@@ -63,6 +59,37 @@ def _finding(saved: dict[str, Any]) -> str:
         return str(Finding.model_validate(saved))
     except ValidationError:  # saved before a change to what a finding needs
         return json.dumps(saved, indent=2, ensure_ascii=False)
+
+
+def signals(rows: Sequence[asyncpg.Record]) -> str:
+    table = [("Signal", "Added", "App", "Status", "About")]
+    for row in rows:
+        added = f"{row['created_at'].astimezone():%b %d %H:%M}"
+        table.append((str(row["id"]), added, row["app"], row["status"], _shorten(row["summary"])))
+    return _columns(table)
+
+
+def findings(rows: Sequence[asyncpg.Record]) -> str:
+    table = [("Signal", "Found", "App", "Status", "Verdict", "Finding")]
+    for row in rows:
+        found = f"{row['updated_at'].astimezone():%b %d %H:%M}"
+        verdict, summary = row["finding"]["verdict"], row["finding"]["summary"]
+        table.append((str(row["id"]), found, row["app"], row["status"], verdict, _shorten(summary)))
+    return _columns(table)
+
+
+def finding(row: asyncpg.Record) -> str:
+    """One signal and its finding, in full, for a person to decide on."""
+    lines = [f"── Signal {row['id']} · {row['app']} · {row['status']}", textwrap.indent(row["summary"], "  ")]
+    if row["finding"] is not None:
+        lines += ["── Finding", textwrap.indent(_finding(row["finding"]), "  ")]
+    if row["reason"]:
+        lines.append(f"── {'Rejected' if row['status'] == 'rejected' else 'No finding'}: {row['reason']}")
+    if row["run_id"] is not None:
+        lines.append(f"── Every step it took: inkling runs {row['run_id']}")
+    if row["status"] == "needs_approval":
+        lines.append(f'── inkling approve {row["id"]}, or inkling reject {row["id"]} --reason "..."')
+    return "\n".join(lines)
 
 
 def _call(call: dict[str, Any]) -> list[str]:
@@ -99,7 +126,20 @@ def _about(row: asyncpg.Record) -> str:
         text = row["signal"]["summary"]
     else:
         text = row["question"].rpartition("</now>")[2]
+    return _shorten(text)
+
+
+def _shorten(text: str) -> str:
     return textwrap.shorten(text, 90, placeholder="…")
+
+
+def _columns(table: Sequence[Sequence[str]]) -> str:
+    """Lines with every column but the last padded to line up."""
+    widths = [max(map(len, column)) for column in zip(*table, strict=True)][:-1]
+    return "\n".join(
+        "  ".join([*(cell.ljust(width) for cell, width in zip(line, widths, strict=False)), line[-1]])
+        for line in table
+    )
 
 
 def dollars(cost: Decimal | None) -> str:

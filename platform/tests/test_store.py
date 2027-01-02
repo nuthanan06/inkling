@@ -197,7 +197,7 @@ async def test_a_run_that_cant_be_saved_stops_before_its_next_reply(database: Da
 
 @pytest.mark.anyio
 async def test_the_analyst_cant_read_runs(store: Store, analyst_db: asyncpg.Pool) -> None:
-    for table in ("runs", "steps"):
+    for table in ("runs", "steps", "signals"):
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
             await analyst_db.fetch(f"SELECT * FROM {table}")
 

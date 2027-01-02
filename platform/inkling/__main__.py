@@ -7,7 +7,7 @@ import argparse
 import asyncio
 import os
 import sys
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,12 +17,12 @@ import asyncpg
 from pydantic import ValidationError
 from pydantic_ai.models import Model
 
-from inkling import harness, show
-from inkling.access import setup_analyst
+from inkling import harness, show, signals
+from inkling.access import APP_NAME, setup_analyst
 from inkling.analyst import ModelUnusable, at_time, build_analyst, build_investigator, choose_model
 from inkling.models import Signal
 from inkling.outages import CANT_CONNECT, DatabaseUnavailable, cant_connect
-from inkling.store import RunRecord, open_store
+from inkling.store import RunRecord, Store, open_store
 from inkling.tools import AnalystDeps
 
 INVESTIGATE_STEPS = 30
@@ -78,9 +78,39 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     runs = commands.add_parser("runs", help="The newest runs, or one run with every step it took.")
     runs.add_argument("id", type=int, nargs="?", help="The run to show in full.")
 
+    add = commands.add_parser("add-signal", help="Queue a signal, for a worker to investigate.")
+    add.add_argument("signal", type=Path, help="A JSON file, as for investigate.")
+    add.add_argument("--app", default="ssicsim", help="The app it's about (default: %(default)s).")
+    commands.add_parser("signals", help="The newest signals, and where each one is.")
+    findings = commands.add_parser("findings", help="The findings waiting for your approval.")
+    findings.add_argument("id", type=int, nargs="?", help="The signal whose finding to show in full.")
+    findings.add_argument("--all", action="store_true", help="Also those approved, rejected or closed.")
+    approve = commands.add_parser("approve", help="Approve a finding.")
+    approve.add_argument("id", type=int, help="Its signal, as inkling findings lists it.")
+    reject = commands.add_parser("reject", help="Reject a finding, and say why.")
+    reject.add_argument("id", type=int, help="Its signal, as inkling findings lists it.")
+    reject.add_argument("--reason", required=True, help="Why, in a sentence. It's kept with the finding.")
+
     args = parser.parse_args(argv)
     if args.command == "runs":
-        return asyncio.run(_runs(args.id))
+        return asyncio.run(_with_store(lambda store: _runs(store, args.id)))
+    if args.command == "signals":
+        return asyncio.run(_with_store(_signals))
+    if args.command == "findings":
+        return asyncio.run(_with_store(lambda store: _findings(store, args.id, args.all)))
+    if args.command == "approve":
+        return asyncio.run(_with_store(lambda store: _decide(store, args.id, None)))
+    if args.command == "reject":
+        if not args.reason.strip():
+            parser.error("--reason can't be empty")
+        return asyncio.run(_with_store(lambda store: _decide(store, args.id, args.reason.strip())))
+    if args.command == "add-signal":
+        if not APP_NAME.fullmatch(args.app):
+            parser.error("--app must be lowercase letters, digits, - or _")
+        queued = _read_signal(args.signal)
+        if queued is None:
+            return 2
+        return asyncio.run(_with_store(lambda store: _add(store, queued, args.app)))
     if args.command == "setup-analyst":
         return asyncio.run(_setup(args.app, args.role))
     if args.max_steps < 1:
@@ -96,20 +126,27 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
             return 2
     question: str | Signal
     if args.command == "investigate":
-        try:
-            question = Signal.model_validate_json(args.signal.read_text())
-        except OSError as error:
-            print(f"Can't read the signal at {args.signal}: {error.strerror}.", file=sys.stderr)
+        read = _read_signal(args.signal)
+        if read is None:
             return 2
-        except ValidationError as error:
-            print(f"{args.signal} isn't a signal: {error}", file=sys.stderr)
-            return 2
+        question = read
     else:
         question = args.question
     try:
         return asyncio.run(_run(question, args.context, args.code, args.max_steps, model))
     except KeyboardInterrupt:
         return 130
+
+
+def _read_signal(path: Path) -> Signal | None:
+    """The signal in a JSON file, or None after saying what's wrong with it."""
+    try:
+        return Signal.model_validate_json(path.read_text())
+    except OSError as error:
+        print(f"Can't read the signal at {path}: {error.strerror}.", file=sys.stderr)
+    except ValidationError as error:
+        print(f"{path} isn't a signal: {error}", file=sys.stderr)
+    return None
 
 
 async def _run(
@@ -173,24 +210,69 @@ async def _saving(
         yield await store.start_run(app=app, model=model.model_name, question=question, signal=signal)
 
 
-async def _runs(run_id: int | None) -> int:
+async def _with_store(use: Callable[[Store], Awaitable[int]]) -> int:
+    """Run a command on the store at DATABASE_URL."""
     url = os.environ.get("DATABASE_URL", "").strip()
     if not url:
-        print("DATABASE_URL isn't set: point it at the database the runs are saved in.", file=sys.stderr)
+        print("DATABASE_URL isn't set: point it at the database runs are saved in.", file=sys.stderr)
         return 2
     try:
         async with open_store(url) as store:
-            if run_id is None:
-                print(show.runs(await store.runs()))
-                return 0
-            found = await store.run(run_id)
+            return await use(store)
     except DatabaseUnavailable as error:
         print(error, file=sys.stderr)
         return 1
+
+
+async def _runs(store: Store, run_id: int | None) -> int:
+    if run_id is None:
+        print(show.runs(await store.runs()))
+        return 0
+    found = await store.run(run_id)
     if found is None:
         print(f"There's no run {run_id}.", file=sys.stderr)
         return 1
     print(show.run(*found))
+    return 0
+
+
+async def _add(store: Store, signal: Signal, app: str) -> int:
+    print(f"Added signal {await signals.add(store, signal, app=app)}.")
+    return 0
+
+
+async def _signals(store: Store) -> int:
+    rows = await signals.newest(store)
+    print(show.signals(rows) if rows else "No signals yet. Add one with inkling add-signal.")
+    return 0
+
+
+async def _findings(store: Store, signal_id: int | None, every: bool) -> int:
+    if signal_id is None:
+        statuses = signals.WITH_FINDINGS if every else signals.WAITING
+        rows = await signals.newest(store, statuses=statuses)
+        nothing = "No findings yet." if every else "Nothing is waiting for approval."
+        print(show.findings(rows) if rows else nothing)
+        return 0
+    row = await signals.get(store, signal_id)
+    if row is None:
+        print(f"There's no signal {signal_id}.", file=sys.stderr)
+        return 1
+    print(show.finding(row))
+    return 0
+
+
+async def _decide(store: Store, signal_id: int, reason: str | None) -> int:
+    """Approve a finding, or reject it when there's a reason."""
+    try:
+        if reason is None:
+            row = await signals.approve(store, signal_id)
+        else:
+            row = await signals.reject(store, signal_id, reason)
+    except signals.NotWaiting as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"{row['status'].capitalize()} signal {signal_id}: {row['finding']['summary']}")
     return 0
 
 
