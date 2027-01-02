@@ -332,6 +332,32 @@ def test_an_outage_isnt_scored_and_stops_the_evals(
     assert [r["error"] is None for r in json.loads(saved.read_text())["results"]] == [True, False]
 
 
+def test_postgres_going_down_between_cases_still_sums_up_what_ran(
+    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("EVAL_DATABASE_URL", database.admin_url)
+    run_case, started = run.run_case, 0
+
+    async def goes_down(case: Case, **options: Any) -> None:
+        nonlocal started
+        started += 1
+        if started > 1:
+            options["admin_url"] = "postgresql://postgres@localhost:1/postgres"
+        await run_case(case, **options)
+
+    monkeypatch.setattr(run, "run_case", goes_down)
+
+    code = run.main(["--runs", "1", "--results", str(tmp_path)], model=analyst(RIGHT))
+
+    printed = capsys.readouterr().out
+    assert code == 3
+    assert started == 2
+    assert "Stopped: Can't connect to EVAL_DATABASE_URL: nothing is listening there." in printed
+    assert "export    real       1/1" in printed
+    assert "holiday   not_real   -      not run\n" in printed
+    assert len(list(tmp_path.iterdir())) == 1
+
+
 def test_max_cost_needs_a_known_price(
     database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

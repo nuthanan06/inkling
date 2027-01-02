@@ -88,7 +88,13 @@ def model_named(name: str | None) -> Model:
         return claude()
     if name.startswith("anthropic:"):
         return claude(name.removeprefix("anthropic:"))
-    return infer_model(name)
+    model = infer_model(name)
+    # Retries are PatientModel's job. OpenAI's SDK, among others, also makes its own, two per try and
+    # without a word, so they're turned off as in claude(). Google's makes none.
+    client = getattr(model, "client", None)
+    if client is not None and hasattr(client, "max_retries"):
+        client.max_retries = 0
+    return model
 
 
 class ModelUnusable(Exception):

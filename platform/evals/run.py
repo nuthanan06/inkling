@@ -236,7 +236,14 @@ async def evaluate(
         return stopped is None
 
     for case in cases:
-        await run_case(case, runs=runs, model=model, admin_url=admin_url, done=done, out=out)
+        try:
+            await run_case(case, runs=runs, model=model, admin_url=admin_url, done=done, out=out)
+        except (DatabaseUnavailable, asyncpg.PostgresError, asyncpg.InterfaceError, ConnectionError) as error:
+            # Postgres failed outside a run, while a case's database was being made or dropped.
+            why = str(error) if isinstance(error, DatabaseUnavailable) else f"Postgres failed: {error}"
+            if not results:
+                raise DatabaseUnavailable(why) from error  # nothing to sum up: most likely the setup
+            stopped = stopped or why
         if stopped is not None:
             break
     if stopped is not None and (len(results) < len(cases) * runs or results[-1].error is not None):

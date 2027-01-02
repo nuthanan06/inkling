@@ -24,6 +24,7 @@ from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
+from inkling import analyst
 from inkling.__main__ import main
 from inkling.analyst import (
     INKLING_MD,
@@ -292,6 +293,17 @@ def test_a_model_is_picked_by_its_pydantic_ai_name() -> None:
     assert isinstance(default, AnthropicModel) and default.model_name == MODEL_NAME
     assert isinstance(sonnet, AnthropicModel) and sonnet.model_name == "claude-sonnet-5-5"
     assert model_named("test").system == "test"
+
+
+def test_another_providers_client_doesnt_retry_by_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    # OpenAI's package isn't installed for the tests. Its client has the same max_retries as Anthropic's.
+    client = AsyncAnthropic(api_key="test")
+    assert client.max_retries == 2
+    other = AnthropicModel("other", provider=AnthropicProvider(anthropic_client=client))
+    monkeypatch.setattr(analyst, "infer_model", lambda name: other)
+
+    assert model_named("openai:gpt-6.3-astra") is other
+    assert client.max_retries == 0
 
 
 @pytest.mark.parametrize(

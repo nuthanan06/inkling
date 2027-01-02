@@ -40,7 +40,7 @@ Every case starts from the same fortnight of portal use:
 
 - **A run is right** when its verdict is the case's, and, for a real bug, when the finding names the bug's file. It may name others too.
 - **A run that stops without a finding is wrong**, such as one that used up its steps.
-- **An outage isn't scored.** If the model's API or the database fails, as with a bad key, the run is marked `ERROR` and the evals stop there.
+- **An outage isn't scored.** If the model's API or the database fails, as with a bad key, the run is marked `ERROR` and the evals stop there. If Postgres goes down between cases, they stop too, and sum up what ran.
 - **A case passes** with at least 4 of 5 runs right, the design doc's bar. A case that was cut short passes or fails only if its runs already settle it. Otherwise it says `not finished` or `not run`.
 - **The exit code** is 0 if every case passed, 1 if one failed, 2 for a usage mistake, and 3 if none failed but some didn't finish.
 
