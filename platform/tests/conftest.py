@@ -3,8 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+import subprocess
+import sys
+import tempfile
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from asyncio.subprocess import PIPE, STDOUT
+from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,11 +20,54 @@ import pytest
 from pydantic_ai import models
 
 from inkling.access import setup_analyst
+from inkling.repo import Suite
+from inkling.sandbox import Sandbox, SuiteRun
 
 # Tests use scripted models. A test that reaches Claude by mistake fails instead of spending money.
 models.ALLOW_MODEL_REQUESTS = False
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "collector" / "collector" / "migrations"
+
+
+def _docker_runs() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    try:
+        return subprocess.run(["docker", "version"], capture_output=True, timeout=20).returncode == 0
+    except subprocess.TimeoutExpired:  # as it does while Docker is starting or stopping
+        return False
+
+
+DOCKER_RUNS = _docker_runs()
+if os.environ.get("CI") and not DOCKER_RUNS:
+    raise RuntimeError("Docker isn't running: CI must run the sandbox's tests")
+needs_docker = pytest.mark.skipif(not DOCKER_RUNS, reason="start Docker to run the sandbox's tests")
+
+
+@pytest.fixture
+def without_docker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the app's tests as an ordinary process, for tests about what's done with the result. Containers
+    are slow, and test_sandbox.py and one whole fix in test_coding.py use real ones."""
+
+    async def build(tests: Suite, root: Path) -> Sandbox:
+        return Sandbox("none", tests)
+
+    async def run(self: Sandbox, root: Path, *, add: Mapping[str, bytes] | None = None) -> SuiteRun:
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder) / "app"
+            shutil.copytree(root, app, ignore=shutil.ignore_patterns(".git"))
+            for name, content in (add or {}).items():
+                (app / name).parent.mkdir(parents=True, exist_ok=True)
+                (app / name).write_bytes(content)
+            assert self.tests.command[0] == "python"
+            process = await asyncio.create_subprocess_exec(
+                *(sys.executable, *self.tests.command[1:]), cwd=app, stdout=PIPE, stderr=STDOUT
+            )
+            out, _ = await process.communicate()
+        return SuiteRun(process.returncode == 0, out.decode(), 0.1, f"exit code {process.returncode}")
+
+    monkeypatch.setattr(Sandbox, "build", build)
+    monkeypatch.setattr(Sandbox, "run", run)
 
 
 @pytest.fixture

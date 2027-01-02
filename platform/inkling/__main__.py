@@ -23,11 +23,13 @@ from pydantic_ai.models import Model
 from inkling import harness, show, signals
 from inkling.access import APP_NAME, setup_analyst
 from inkling.analyst import ModelUnusable, at_time, build_analyst, build_investigator, choose_model
+from inkling.coding import MAX_STEPS as FIX_STEPS
 from inkling.models import Signal
 from inkling.outages import CANT_CONNECT, DatabaseUnavailable, cant_connect, explain
+from inkling.repo import AppRepo, RepoUnusable, load_repo
 from inkling.store import RunRecord, Store, open_store
 from inkling.tools import AnalystDeps
-from inkling.worker import Worker
+from inkling.worker import CANT_TEST, Investigate, Job, Worker, WriteFix
 
 INVESTIGATE_STEPS = 30
 """An investigation narrows down, then checks its own explanation, so it gets more steps than a question."""
@@ -51,10 +53,26 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         "worker", help="Investigate pending signals as they come, until you stop it with Ctrl-C."
     )
     worker.add_argument("--once", action="store_true", help="Stop when no signal is waiting.")
+    worker.add_argument(
+        "--fix-steps", type=int, default=FIX_STEPS, help="As --max-steps, for a fix (default: %(default)s)."
+    )
+    fix = commands.add_parser(
+        "fix", help="Have the coding agent fix one approved finding, and save the diff."
+    )
+    fix.add_argument("id", type=int, help="The finding's signal, as inkling findings lists it.")
+    for command in (worker, fix):
+        command.add_argument(
+            "--repo",
+            type=Path,
+            required=command is fix,
+            help="The app's .toml file: its repository and how its tests run."
+            + ("" if command is fix else " With it, approved findings are fixed too."),
+        )
     for command, steps in (
         (ask, harness.MAX_STEPS),
         (investigate, INVESTIGATE_STEPS),
         (worker, INVESTIGATE_STEPS),
+        (fix, FIX_STEPS),
     ):
         command.add_argument(
             "--context",
@@ -62,11 +80,12 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
             default=Path("apps/ssicsim.md"),
             help="The app's file: its goals, flows, events and what's normal (default: %(default)s).",
         )
-        command.add_argument(
-            "--code",
-            type=Path,
-            help="The app's code, for the analyst to look at. Without it the analyst sees only events.",
-        )
+        if command is not fix:
+            command.add_argument(
+                "--code",
+                type=Path,
+                help="The app's code, for the analyst to look at. Without it the analyst sees only events.",
+            )
         command.add_argument(
             "--model",
             default=os.environ.get("INKLING_MODEL"),
@@ -99,6 +118,8 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     findings.add_argument("--all", action="store_true", help="Also those approved, rejected or closed.")
     approve = commands.add_parser("approve", help="Approve a finding.")
     approve.add_argument("id", type=int, help="Its signal, as inkling findings lists it.")
+    diff = commands.add_parser("diff", help="Print a finding's fix, for git apply.")
+    diff.add_argument("id", type=int, help="Its signal, as inkling findings lists it.")
     retry = commands.add_parser("retry", help="Queue a failed signal again.")
     retry.add_argument("id", type=int, help="The signal, as inkling signals lists it.")
     reject = commands.add_parser("reject", help="Reject a finding, and say why.")
@@ -114,6 +135,8 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         return asyncio.run(_with_store(lambda store: _findings(store, args.id, args.all)))
     if args.command == "approve":
         return asyncio.run(_with_store(lambda store: _decide(store, args.id, None)))
+    if args.command == "diff":
+        return asyncio.run(_with_store(lambda store: _diff(store, args.id)))
     if args.command == "retry":
         return asyncio.run(_with_store(lambda store: _retry(store, args.id)))
     if args.command == "reject":
@@ -131,7 +154,14 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         return asyncio.run(_setup(args.app, args.role))
     if args.max_steps < 1:
         parser.error("--max-steps must be at least 1")
-    if args.code is not None and not args.code.is_dir():
+    repo = None
+    if args.command in ("worker", "fix") and args.repo is not None:
+        try:
+            repo = load_repo(args.repo)
+        except RepoUnusable as error:
+            print(error, file=sys.stderr)
+            return 2
+    if args.command != "fix" and args.code is not None and not args.code.is_dir():
         print(f"--code {args.code} isn't a folder.", file=sys.stderr)
         return 2
     if model is None:
@@ -142,7 +172,23 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
             return 2
     if args.command == "worker":
         return _until_stopped(
-            _with_store(lambda store: _work(store, args.context, args.code, args.max_steps, model, args.once))
+            _with_store(
+                lambda store: _work(
+                    store,
+                    args.context,
+                    args.code,
+                    args.max_steps,
+                    model,
+                    args.once,
+                    repo=repo,
+                    fix_steps=args.fix_steps,
+                )
+            )
+        )
+    if args.command == "fix":
+        assert repo is not None
+        return _until_stopped(
+            _with_store(lambda store: _fix(store, args.id, args.context, repo, args.max_steps, model))
         )
     question: str | Signal
     if args.command == "investigate":
@@ -169,6 +215,20 @@ def _read_signal(path: Path) -> Signal | None:
     return None
 
 
+def _read_context(path: Path) -> str | None:
+    """The app's file, or None after saying what's wrong with it."""
+    try:
+        context = path.read_text()
+        at_time("", datetime.now(UTC), context)
+    except OSError as error:
+        print(f"Can't read the app's file at {path}: {error.strerror}.", file=sys.stderr)
+        return None
+    except ZoneInfoNotFoundError as error:
+        print(f"The Timezone in {path} isn't one: {error.args[0]}.", file=sys.stderr)
+        return None
+    return context
+
+
 async def _run(
     question: str | Signal, context_path: Path, code: Path | None, max_steps: int, model: Model
 ) -> int:
@@ -177,17 +237,11 @@ async def _run(
     if not url:
         print("ANALYST_DATABASE_URL isn't set: point it at the database as an analyst role.", file=sys.stderr)
         return 2
-    try:
-        context = context_path.read_text()
-    except OSError as error:
-        print(f"Can't read the app's file at {context_path}: {error.strerror}.", file=sys.stderr)
+    context = _read_context(context_path)
+    if context is None:
         return 2
     asked = question.prompt() if isinstance(question, Signal) else question
-    try:
-        prompt = at_time(asked, datetime.now(UTC), context)
-    except ZoneInfoNotFoundError as error:
-        print(f"The Timezone in {context_path} isn't one: {error.args[0]}.", file=sys.stderr)
-        return 2
+    prompt = at_time(asked, datetime.now(UTC), context)
     try:
         pool = await asyncpg.create_pool(url, min_size=1, max_size=2)
     except CANT_CONNECT as error:
@@ -278,7 +332,7 @@ async def _findings(store: Store, signal_id: int | None, every: bool) -> int:
     if row is None:
         print(f"There's no signal {signal_id}.", file=sys.stderr)
         return 1
-    print(show.finding(row))
+    print(show.finding(row, await signals.newest_fix(store, signal_id)))
     return 0
 
 
@@ -296,13 +350,46 @@ async def _decide(store: Store, signal_id: int, reason: str | None) -> int:
     return 0
 
 
+async def _diff(store: Store, signal_id: int) -> int:
+    fix = await signals.newest_fix(store, signal_id)
+    if fix is None:
+        print(f"Signal {signal_id} has no fix.", file=sys.stderr)
+        return 1
+    print(fix["diff"], end="")
+    return 0
+
+
+async def _fix(
+    store: Store, signal_id: int, context_path: Path, repo: AppRepo, max_steps: int, model: Model
+) -> int:
+    context = _read_context(context_path)
+    if context is None:
+        return 2
+    app = context_path.stem
+    job = WriteFix(store, repo, app=app, context=context, model=model, max_steps=max_steps)
+    await signals.put_back_abandoned(store)
+    claimed = await signals.claim(store, app=app, stage=job.stage, signal_id=signal_id)
+    if claimed is None:
+        row = await signals.get(store, signal_id)
+        why = "there's no such signal" if row is None else f"it's {row['app']}'s, and {row['status']}"
+        print(f"Only an approved finding of {app} can be fixed. Signal {signal_id}: {why}.", file=sys.stderr)
+        return 1
+    try:
+        return 0 if await Worker(store, [job], app=app).work_on(job, claimed) else 1
+    except ModelAPIError as error:
+        print(explain(error), file=sys.stderr)
+    except CANT_TEST as error:
+        print(error, file=sys.stderr)
+    return 1
+
+
 async def _retry(store: Store, signal_id: int) -> int:
     try:
-        await signals.retry(store, signal_id)
+        status = await signals.retry(store, signal_id)
     except signals.NotWaiting as error:
         print(error, file=sys.stderr)
         return 1
-    print(f"Signal {signal_id} is pending again.")
+    print(f"Signal {signal_id} is {status} again.")
     return 0
 
 
@@ -323,20 +410,22 @@ def _until_stopped(work: Coroutine[Any, Any, int]) -> int:
 
 
 async def _work(
-    store: Store, context_path: Path, code: Path | None, max_steps: int, model: Model, once: bool
+    store: Store,
+    context_path: Path,
+    code: Path | None,
+    max_steps: int,
+    model: Model,
+    once: bool,
+    *,
+    repo: AppRepo | None,
+    fix_steps: int,
 ) -> int:
     url = os.environ.get("ANALYST_DATABASE_URL", "").strip()
     if not url:
         print("ANALYST_DATABASE_URL isn't set: point it at the database as an analyst role.", file=sys.stderr)
         return 2
-    try:
-        context = context_path.read_text()
-        at_time("", datetime.now(UTC), context)
-    except OSError as error:
-        print(f"Can't read the app's file at {context_path}: {error.strerror}.", file=sys.stderr)
-        return 2
-    except ZoneInfoNotFoundError as error:
-        print(f"The Timezone in {context_path} isn't one: {error.args[0]}.", file=sys.stderr)
+    context = _read_context(context_path)
+    if context is None:
         return 2
     try:
         pool = await asyncpg.create_pool(url, min_size=1, max_size=2)
@@ -345,10 +434,16 @@ async def _work(
         return 1
     deps = AnalystDeps(db=pool, code=code)
     app = context_path.stem
+    jobs: list[Job] = [Investigate(store, deps, app=app, context=context, model=model, max_steps=max_steps)]
+    if repo is not None:
+        jobs.append(WriteFix(store, repo, app=app, context=context, model=model, max_steps=fix_steps))
     try:
-        await Worker(store, deps, app=app, context=context, model=model, max_steps=max_steps).run(once=once)
+        await Worker(store, jobs, app=app).run(once=once)
     except ModelAPIError as error:
         print(f"{explain(error)} The worker stopped.", file=sys.stderr)
+        return 1
+    except CANT_TEST as error:
+        print(f"{error} The worker stopped.", file=sys.stderr)
         return 1
     finally:
         await pool.close()

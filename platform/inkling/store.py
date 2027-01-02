@@ -29,7 +29,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.output import is_output_tool_part
 from pydantic_ai.usage import RunUsage
 
-from inkling.models import Signal
+from inkling.models import Fix, Signal
 from inkling.outages import CANT_CONNECT, DatabaseUnavailable, cant_connect
 
 _MIGRATIONS = files("inkling").joinpath("sql/migrations")
@@ -82,13 +82,20 @@ class Store:
         self.pool = pool
 
     async def start_run(
-        self, *, app: str, model: str, question: str, signal: Signal | None, signal_id: int | None = None
+        self,
+        *,
+        app: str,
+        model: str,
+        question: str,
+        signal: Signal | None,
+        signal_id: int | None = None,
+        kind: str | None = None,
     ) -> RunRecord:
         """A new run, saved as running. Pass it to harness.run, which fills it in."""
         run_id = await self.pool.fetchval(
             "INSERT INTO runs (kind, app, model, question, signal, signal_id)"
             " VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-            "ask" if signal is None else "investigate",
+            kind or ("ask" if signal is None else "investigate"),
             app,
             model,
             clean(question),
@@ -205,14 +212,16 @@ class RunRecord:
                 call["outcome"] = "accepted"
         await self._save_calls()
         is_text = isinstance(output, str)
-        finding = output.model_dump(mode="json") if isinstance(output, BaseModel) else output
+        saved = clean(output.model_dump(mode="json") if isinstance(output, BaseModel) else output)
+        is_fix = isinstance(output, Fix)
         async with self._saving() as conn:
             await conn.execute(
-                "UPDATE runs SET status = 'finished', answer = $2, finding = $3, updated_at = now(),"
-                " ended_at = now() WHERE id = $1",
+                "UPDATE runs SET status = 'finished', answer = $2, finding = $3, fix = $4,"
+                " updated_at = now(), ended_at = now() WHERE id = $1",
                 self.id,
                 clean(output) if is_text else None,
-                None if is_text else clean(finding),
+                None if is_text or is_fix else saved,
+                saved if is_fix else None,
             )
 
     async def ended(self, status: str, reason: str, *, rejected: str | None = None) -> None:

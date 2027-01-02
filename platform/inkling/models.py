@@ -69,6 +69,17 @@ def _texts(value: Any, where: str = "") -> Iterator[tuple[str, str]]:
             yield from _texts(item, f"{where}.{key}" if where else str(key))
 
 
+def _check_written_out(submitted: BaseModel) -> None:
+    problems = []
+    for where, text in _texts(submitted.model_dump()):
+        if "<parameter" in text.lower():
+            problems.append(f"{where} has `<parameter` in it, so the call was malformed")
+        elif text.strip().strip("\"'`.<>[]()").lower() == "placeholder":
+            problems.append(f"{where} is only a placeholder")
+    if problems:
+        raise ValueError(f"{'; '.join(problems)}. Submit it again with every field written out in full.")
+
+
 class Finding(BaseModel):
     """The analyst's answer to a signal: whether it's real, why, and what shows it."""
 
@@ -111,14 +122,7 @@ class Finding(BaseModel):
     def _is_written_out(self) -> Self:
         """No field was filled in just to get past the schema, or cut short by a malformed tool call, which
         leaves the call's own markup, such as `<parameter name="scope">`, in the text."""
-        problems = []
-        for where, text in _texts(self.model_dump()):
-            if "<parameter" in text.lower():
-                problems.append(f"{where} has `<parameter` in it, so the call was malformed")
-            elif text.strip().strip("\"'`.<>[]()").lower() == "placeholder":
-                problems.append(f"{where} is only a placeholder")
-        if problems:
-            raise ValueError(f"{'; '.join(problems)}. Submit it again with every field written out in full.")
+        _check_written_out(self)
         return self
 
     @model_validator(mode="after")
@@ -147,4 +151,58 @@ class Finding(BaseModel):
         lines += ["", f"Evidence against: {self.evidence_against}"]
         if self.code:
             lines += ["", "Code:", *(f"  {ref.path}:{ref.line}: {ref.why}" for ref in self.code)]
+        return "\n".join(lines)
+
+
+class Fix(BaseModel):
+    """The coding agent's answer to an approved finding: what it changed and how that's tested."""
+
+    model_config = ConfigDict(extra="forbid")  # every field required, as in Finding
+
+    outcome: Literal["fixed", "not_fixed"] = Field(
+        description='"fixed": the bug is fixed and the tests pass. "not_fixed": you couldn\'t, or shouldn\'t.'
+    )
+    tests: list[str] = Field(
+        description="The test files you added, relative to the root of the code. Empty if you added none."
+    )
+    title: str = Field(
+        min_length=1,
+        max_length=100,
+        description="What the change does, as a commit's first line: `Send the last batch of emails`.",
+    )
+    cause: str = Field(min_length=1, description="What was wrong in the code, in a sentence or two.")
+    explanation: str = Field(
+        min_length=1,
+        description='What you changed and why that fixes it. For "not_fixed", why it isn\'t fixed.',
+    )
+    no_test: str | None = Field(
+        description="If you fixed it without adding a test, why a test couldn't show the bug. Otherwise null."
+    )
+    risks: str = Field(
+        min_length=1,
+        description="What a reviewer should look at: what else this touches, and what you noticed but left.",
+    )
+
+    @model_validator(mode="after")
+    def _is_written_out(self) -> Self:
+        _check_written_out(self)
+        return self
+
+    @model_validator(mode="after")
+    def _says_how_its_tested(self) -> Self:
+        if self.outcome == "fixed" and not self.tests and not (self.no_test and self.no_test.strip()):
+            raise ValueError(
+                "A fix needs a test that fails without it, or `no_test` saying why it can't have one."
+            )
+        return self
+
+    def __str__(self) -> str:
+        lines = [
+            f"{self.outcome.replace('_', ' ').upper()}: {self.title}",
+            "",
+            f"Cause: {self.cause}",
+            f"Change: {self.explanation}",
+            f"Tests: {', '.join(self.tests) or self.no_test or 'none'}",
+            f"To review: {self.risks}",
+        ]
         return "\n".join(lines)

@@ -131,7 +131,7 @@ async def run_case(
                 print(
                     f"  {case.name:<8} run {number}/{runs}  {label}: {why}  "
                     f"({run.steps} steps, {run.input_tokens:,} tokens in, "
-                    f"{run.cached_tokens:,} of them cached, {run.output_tokens:,} out, {_dollars(run.cost)})",
+                    f"{run.cached_tokens:,} of them cached, {run.output_tokens:,} out, {dollars(run.cost)})",
                     file=out,
                     flush=True,
                 )
@@ -141,7 +141,7 @@ async def run_case(
             await pool.close()
 
 
-def _dollars(cost: float | None) -> str:
+def dollars(cost: float | None) -> str:
     return "cost unknown" if cost is None else f"${cost:.2f}" if cost >= 0.1 else f"${cost:.4f}"
 
 
@@ -232,7 +232,7 @@ async def evaluate(
         elif max_cost is not None and run.cost is None:
             stopped = "that run's cost is unknown, so --max-cost can't work."
         elif max_cost is not None and spent >= max_cost:
-            stopped = f"{_dollars(spent)} spent, and --max-cost is ${max_cost:g}."
+            stopped = f"{dollars(spent)} spent, and --max-cost is ${max_cost:g}."
         return stopped is None
 
     for case in cases:
@@ -250,7 +250,7 @@ async def evaluate(
         print(f"\nStopped: {stopped}", file=out)
     text, code = summary(cases, results, runs)
     costs = [run.cost for run in results if run.cost is not None]
-    total = _dollars(sum(costs) if costs else None)
+    total = dollars(sum(costs) if costs else None)
     print(f"\n{text}\n\nTotal: {total}. Each run's finding and transcript: {saved}", file=out)
     return code
 

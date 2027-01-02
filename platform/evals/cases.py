@@ -22,6 +22,8 @@ from inkling.models import Signal, Verdict
 
 PLATFORM = Path(__file__).resolve().parents[1]
 CODE = Path(__file__).resolve().parent / "portal"
+HIDDEN = Path(__file__).resolve().parent / "hidden"
+"""A test for each bug, run on a fix after it's submitted. No agent sees them."""
 APP_FILE = PLATFORM / "apps" / "ssicsim.md"
 
 

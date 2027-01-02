@@ -12,7 +12,7 @@ from typing import Any
 import asyncpg
 from pydantic import ValidationError
 
-from inkling.models import Finding
+from inkling.models import Finding, Fix
 
 QUIET_FOR = 15 * 60
 """Seconds without a word from a running run, after which it was probably killed."""
@@ -46,6 +46,8 @@ def run(row: asyncpg.Record, steps: Sequence[asyncpg.Record]) -> str:
             lines += _call(call)
     if row["finding"] is not None:
         lines += ["── Finding", textwrap.indent(_finding(row["finding"]), "  ")]
+    elif row["fix"] is not None:
+        lines += ["── Fix", textwrap.indent(_fix(row["fix"]), "  ")]
     elif row["answer"] is not None:
         lines += ["── Answer", textwrap.indent(row["answer"], "  ")]
     else:
@@ -58,6 +60,13 @@ def _finding(saved: dict[str, Any]) -> str:
     try:
         return str(Finding.model_validate(saved))
     except ValidationError:  # saved before a change to what a finding needs
+        return json.dumps(saved, indent=2, ensure_ascii=False)
+
+
+def _fix(saved: dict[str, Any]) -> str:
+    try:
+        return str(Fix.model_validate(saved))
+    except ValidationError:
         return json.dumps(saved, indent=2, ensure_ascii=False)
 
 
@@ -78,19 +87,24 @@ def findings(rows: Sequence[asyncpg.Record]) -> str:
     return _columns(table)
 
 
-def finding(row: asyncpg.Record) -> str:
-    """One signal and its finding, in full, for a person to decide on."""
+def finding(row: asyncpg.Record, fix: asyncpg.Record | None = None) -> str:
+    """One signal, its finding and its fix, in full."""
     lines = [f"── Signal {row['id']} · {row['app']} · {row['status']}", textwrap.indent(row["summary"], "  ")]
     if row["finding"] is not None:
         lines += ["── Finding", textwrap.indent(_finding(row["finding"]), "  ")]
+    if fix is not None:
+        lines += ["── Fix", textwrap.indent(_fix(fix["fix"]), "  ")]
+        lines.append(f"── What it changes: inkling diff {row['id']}")
     if row["reason"]:
-        label = {"rejected": "Rejected", "failed": "No finding"}.get(row["status"], "Last try")
+        label = {"rejected": "Rejected", "failed": "No finding", "fix_failed": "No fix"}.get(
+            row["status"], "Last try"
+        )
         lines.append(f"── {label}: {row['reason']}")
     if row["run_id"] is not None:
         lines.append(f"── Every step it took: inkling runs {row['run_id']}")
     if row["status"] == "needs_approval":
         lines.append(f'── inkling approve {row["id"]}, or inkling reject {row["id"]} --reason "..."')
-    if row["status"] == "failed":
+    if row["status"] in ("failed", "fix_failed"):
         lines.append(f"── To queue it again: inkling retry {row['id']}")
     return "\n".join(lines)
 
@@ -123,7 +137,9 @@ def _status(row: asyncpg.Record) -> str:
 
 
 def _about(row: asyncpg.Record) -> str:
-    if row["finding"] is not None:
+    if row["fix"] is not None:
+        text = f"{row['fix']['outcome'].replace('_', ' ')}: {row['fix']['title']}"
+    elif row["finding"] is not None:
         text = f"{row['finding']['verdict']}: {row['finding']['summary']}"
     elif row["signal"] is not None:
         text = row["signal"]["summary"]
