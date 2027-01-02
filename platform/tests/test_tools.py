@@ -177,10 +177,9 @@ async def _first_reply_to(pool: asyncpg.Pool, sql: str, limits: QueryLimits = LI
         ("SELECT 'many'::int", 'Postgres refused the query: invalid input syntax for type integer: "many"'),
         (
             "SELECT * FROM events",
-            "Postgres refused the query: permission denied for table events "
-            "Only the view analyst_events can be read.",
+            "The query didn't run. Only the view analyst_events can be read. The query also names events.",
         ),
-        ("CREATE TABLE notes (body text)", "Only reads are allowed."),
+        ("CREATE TABLE notes (body text)", "Only reads are allowed: send one SELECT"),
         ("SELECT 1; SELECT 2", "Send one statement per call."),
     ],
     ids=["unknown-column", "syntax", "bad-cast", "no-access", "write", "two-statements"],
@@ -195,7 +194,9 @@ async def test_a_query_the_model_can_fix_goes_back_to_it(
 
 
 async def test_a_slow_query_goes_back_to_the_model_with_how_to_narrow_it(analyst_db: asyncpg.Pool) -> None:
-    reply = await _first_reply_to(analyst_db, "SELECT pg_sleep(5)", QueryLimits(timeout_ms=200))
+    reply = await _first_reply_to(
+        analyst_db, "SELECT count(*) FROM generate_series(1, 1000000000)", QueryLimits(timeout_ms=200)
+    )
 
     assert reply.outcome == "retried"
     assert str(reply.content).startswith("The query ran for more than 0.2 seconds and was stopped.")

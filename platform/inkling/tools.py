@@ -13,6 +13,7 @@ import asyncpg
 from pydantic_ai import ModelRetry, RunContext
 
 from inkling.outages import DatabaseUnavailable
+from inkling.sql_check import ONLY_THE_VIEW, QueryRefused, QueryUnreadable, check_sql
 
 QUERY_RETRIES = 3
 """Failed queries in a row the model may try to fix, before the run stops."""
@@ -70,9 +71,18 @@ async def query_events(ctx: RunContext[AnalystDeps], sql: str) -> str:
 
 async def fetch_or_retry(deps: AnalystDeps, sql: str) -> tuple[list[str], list[tuple[Any, ...]]]:
     """fetch_rows, with its errors sorted: ModelRetry for a mistake in the query, which the model can
-    fix, and DatabaseUnavailable for anything else."""
+    fix, and DatabaseUnavailable for anything else. The query is checked before it runs (sql_check.py)."""
     try:
+        try:
+            check_sql(sql)
+        except QueryUnreadable:
+            # Usually a syntax error. Preparing it runs nothing, and gets Postgres's own message.
+            async with deps.db.acquire() as conn:
+                await conn.prepare(sql)
+            raise
         return await fetch_rows(deps.db, sql, deps.limits)
+    except QueryRefused as error:
+        raise ModelRetry(f"The query didn't run. {error}") from error
     except asyncpg.QueryCanceledError as error:
         timeout = deps.limits.timeout_ms / 1000
         raise ModelRetry(
@@ -94,7 +104,7 @@ def _explain(error: asyncpg.PostgresError) -> str:
         if extra:
             parts.append(str(extra))
     if isinstance(error, asyncpg.InsufficientPrivilegeError):
-        parts.append("Only the view analyst_events can be read.")
+        parts.append(ONLY_THE_VIEW)
     elif isinstance(error, asyncpg.ReadOnlySQLTransactionError):
         parts.append("Only reads are allowed.")
     elif error.sqlstate == "42601" and "multiple commands" in str(error):

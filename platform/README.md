@@ -11,6 +11,7 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/code.py` | `list_files`, `search_code` and `read_file` over the app's code, read-only, and the check on the code a finding names |
 | `inkling/history.py` | `recent_changes`: what changed in the app's code and when, from git's log |
 | `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
+| `inkling/sql_check.py` | Checks the model's SQL before it runs: one `SELECT` that reads only `analyst_events` |
 | `inkling/outages.py` | What happens when the model's API or Postgres fails: wait, or stop and say why |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
 | `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate` and `inkling setup-analyst` |
@@ -162,6 +163,8 @@ The model writes its own SQL, so the limits are in the database, not the prompt:
 - **Reads only.** Every query runs in a read-only transaction, and the role's sessions default to read-only too.
 - **One statement.** Queries are prepared, so `SELECT 1; DROP …` is refused.
 - **5 seconds, 200 rows.** A query that runs longer is stopped. Past 200 rows the rest are left out, and the model is told there were more.
+
+A query is also checked before it runs (`inkling/sql_check.py`), as a second layer: it has to be one `SELECT` that reads only `analyst_events`, names its own `WITH` defines, or functions such as `generate_series`. Functions that reach the server, its settings or other tables (`pg_*`, `query_to_xml`, `set_config`) are refused. The query goes back to the model with what to change.
 
 The role has no password, which is enough on a database that trusts local connections. Elsewhere, give it one with `ALTER ROLE … PASSWORD`.
 
