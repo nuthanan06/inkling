@@ -27,6 +27,12 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def nowhere_to_save(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs in tests aren't saved unless the test says where, whatever the shell has set."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+
 @dataclass(frozen=True)
 class Database:
     admin_url: str

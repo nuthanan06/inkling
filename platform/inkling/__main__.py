@@ -7,7 +7,8 @@ import argparse
 import asyncio
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfoNotFoundError
@@ -16,11 +17,12 @@ import asyncpg
 from pydantic import ValidationError
 from pydantic_ai.models import Model
 
-from inkling import harness
+from inkling import harness, show
 from inkling.access import setup_analyst
 from inkling.analyst import ModelUnusable, at_time, build_analyst, build_investigator, choose_model
 from inkling.models import Signal
-from inkling.outages import CANT_CONNECT, cant_connect
+from inkling.outages import CANT_CONNECT, DatabaseUnavailable, cant_connect
+from inkling.store import RunRecord, open_store
 from inkling.tools import AnalystDeps
 
 INVESTIGATE_STEPS = 30
@@ -73,7 +75,12 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     setup.add_argument("--app", required=True, help="The app, as the collector's WRITE_KEYS names it.")
     setup.add_argument("--role", required=True, help="The role to make, e.g. inkling_analyst_ssicsim.")
 
+    runs = commands.add_parser("runs", help="The newest runs, or one run with every step it took.")
+    runs.add_argument("id", type=int, nargs="?", help="The run to show in full.")
+
     args = parser.parse_args(argv)
+    if args.command == "runs":
+        return asyncio.run(_runs(args.id))
     if args.command == "setup-analyst":
         return asyncio.run(_setup(args.app, args.role))
     if args.max_steps < 1:
@@ -87,17 +94,22 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         except ModelUnusable as error:
             print(error, file=sys.stderr)
             return 2
+    question: str | Signal
     if args.command == "investigate":
         try:
-            signal = Signal.model_validate_json(args.signal.read_text())
+            question = Signal.model_validate_json(args.signal.read_text())
         except OSError as error:
             print(f"Can't read the signal at {args.signal}: {error.strerror}.", file=sys.stderr)
             return 2
         except ValidationError as error:
             print(f"{args.signal} isn't a signal: {error}", file=sys.stderr)
             return 2
-        return asyncio.run(_run(signal, args.context, args.code, args.max_steps, model))
-    return asyncio.run(_run(args.question, args.context, args.code, args.max_steps, model))
+    else:
+        question = args.question
+    try:
+        return asyncio.run(_run(question, args.context, args.code, args.max_steps, model))
+    except KeyboardInterrupt:
+        return 130
 
 
 async def _run(
@@ -124,16 +136,62 @@ async def _run(
     except CANT_CONNECT as error:
         print(cant_connect("ANALYST_DATABASE_URL", error), file=sys.stderr)
         return 1
+    signal = question if isinstance(question, Signal) else None
+    deps = AnalystDeps(db=pool, code=code)
     try:
-        deps = AnalystDeps(db=pool, code=code)
-        if isinstance(question, Signal):
-            investigator = build_investigator(context, model)
-            found = await harness.run(investigator, prompt, deps, max_steps=max_steps, heading="Signal")
-            return 0 if found is not None else 1
-        result = await harness.run(build_analyst(context, model), prompt, deps, max_steps=max_steps)
+        async with _saving(app=context_path.stem, model=model, question=prompt, signal=signal) as record:
+            if signal is not None:
+                investigator = build_investigator(context, model)
+                found = await harness.run(
+                    investigator, prompt, deps, max_steps=max_steps, record=record, heading="Signal"
+                )
+                ok = found is not None
+            else:
+                analyst = build_analyst(context, model)
+                ok = await harness.run(analyst, prompt, deps, max_steps=max_steps, record=record) is not None
+            if record is not None:
+                print(f"── Saved as run {record.id}. To see it again: inkling runs {record.id}")
+    except DatabaseUnavailable as error:
+        print(error, file=sys.stderr)
+        return 1
     finally:
         await pool.close()
-    return 0 if result is not None else 1
+    return 0 if ok else 1
+
+
+@asynccontextmanager
+async def _saving(
+    *, app: str, model: Model, question: str, signal: Signal | None
+) -> AsyncIterator[RunRecord | None]:
+    """A new run in the store at DATABASE_URL, or None when that isn't set."""
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        print("DATABASE_URL isn't set, so this run won't be saved.", file=sys.stderr)
+        yield None
+        return
+    async with open_store(url) as store:
+        yield await store.start_run(app=app, model=model.model_name, question=question, signal=signal)
+
+
+async def _runs(run_id: int | None) -> int:
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        print("DATABASE_URL isn't set: point it at the database the runs are saved in.", file=sys.stderr)
+        return 2
+    try:
+        async with open_store(url) as store:
+            if run_id is None:
+                print(show.runs(await store.runs()))
+                return 0
+            found = await store.run(run_id)
+    except DatabaseUnavailable as error:
+        print(error, file=sys.stderr)
+        return 1
+    if found is None:
+        print(f"There's no run {run_id}.", file=sys.stderr)
+        return 1
+    print(show.run(*found))
+    return 0
 
 
 async def _setup(app: str, role: str) -> int:
