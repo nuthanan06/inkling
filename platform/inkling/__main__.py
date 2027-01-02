@@ -14,13 +14,13 @@ from zoneinfo import ZoneInfoNotFoundError
 
 import asyncpg
 from pydantic import ValidationError
-from pydantic_ai.exceptions import UserError
 from pydantic_ai.models import Model
 
 from inkling import harness
 from inkling.access import setup_analyst
-from inkling.analyst import at_time, build_analyst, build_investigator, model_named
+from inkling.analyst import ModelUnusable, at_time, build_analyst, build_investigator, choose_model
 from inkling.models import Signal
+from inkling.outages import CANT_CONNECT, cant_connect
 from inkling.tools import AnalystDeps
 
 INVESTIGATE_STEPS = 30
@@ -82,16 +82,9 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         return 2
     if model is None:
         try:
-            model = model_named(args.model)
-        except ImportError:
-            provider = str(args.model).partition(":")[0]
-            print(f"{args.model!r} needs its extra installed: uv sync --extra {provider}", file=sys.stderr)
-            return 2
-        except UserError as error:
-            print(f"Can't use the model {args.model!r}: {error}", file=sys.stderr)
-            return 2
-        except Exception as error:  # the provider's own client, e.g. a missing OPENAI_API_KEY
-            print(f"Can't use the model {args.model!r}: {type(error).__name__}: {error}", file=sys.stderr)
+            model = choose_model(args.model)
+        except ModelUnusable as error:
+            print(error, file=sys.stderr)
             return 2
     if args.command == "investigate":
         try:
@@ -127,8 +120,8 @@ async def _run(
         return 2
     try:
         pool = await asyncpg.create_pool(url, min_size=1, max_size=2)
-    except (OSError, asyncpg.PostgresError) as error:
-        print(f"Can't connect to ANALYST_DATABASE_URL: {type(error).__name__}: {error}", file=sys.stderr)
+    except CANT_CONNECT as error:
+        print(cant_connect("ANALYST_DATABASE_URL", error), file=sys.stderr)
         return 1
     try:
         deps = AnalystDeps(db=pool, code=code)
@@ -150,12 +143,22 @@ async def _setup(app: str, role: str) -> int:
             file=sys.stderr,
         )
         return 2
-    conn = await asyncpg.connect(url)
+    try:
+        conn = await asyncpg.connect(url)
+    except CANT_CONNECT as error:
+        print(cant_connect("DATABASE_URL", error), file=sys.stderr)
+        return 1
     try:
         await setup_analyst(conn, app=app, role=role)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 2
+    except asyncpg.UndefinedTableError:
+        print("There's no events table yet. Start the collector on this database first.", file=sys.stderr)
+        return 1
+    except asyncpg.PostgresError as error:
+        print(f"Couldn't set up {role}: {error}", file=sys.stderr)
+        return 1
     finally:
         await conn.close()
     print(f"{role} can now read {app}'s events, and nothing else.")

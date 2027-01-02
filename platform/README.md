@@ -11,6 +11,7 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/code.py` | `list_files`, `search_code` and `read_file` over the app's code, read-only, and the check on the code a finding names |
 | `inkling/history.py` | `recent_changes`: what changed in the app's code and when, from git's log |
 | `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
+| `inkling/outages.py` | What happens when the model's API or Postgres fails: wait, or stop and say why |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
 | `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate` and `inkling setup-analyst` |
 | `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
@@ -69,7 +70,9 @@ A tool's result is cut to 12 lines in print; the model gets all of it.
 
 - **Step limit.** A step is one reply from the model. After 20 (`--max-steps` to change it), or 60 tool calls, the run stops and says so.
 - **Errors the model can fix go back to it.** A query with a mistake, such as an unknown column, a syntax error, a bad cast, a table it can't read, a write, two statements, or one that runs past 5 seconds, comes back to the model as Postgres's own message, plus a pointer where it helps ("Only the view analyst_events can be read."). It then tries again. After 3 failed tries in a row, the run stops.
-- **Errors it can't fix stop the run.** If the database is down or a connection is lost, the run stops at once, and the model isn't asked about it. The same goes for an error from the model's API, such as a bad key.
+- **Errors it can't fix stop the run.** If the database is down or a connection is lost, the run stops at once, and the model isn't asked about it.
+- **Short outages of the model's API are waited out.** After a rate limit, an overloaded or failing server, or a lost connection, the request is tried again up to 4 times, after 2, 5, 15 and 30 seconds or as long as the API asks, and each wait is printed. If the API asks for more than a minute, the run stops instead.
+- **Other API errors stop the run at once**, such as a bad or missing key, with what to do about it.
 
 `ask` exits with 0 after an answer, 1 when the run stopped without one, and 2 for a usage mistake such as a missing `ANALYST_DATABASE_URL`. Claude is reached with the Anthropic SDK's own credentials: a sign-in from Anthropic's CLI (`ant auth login`), or `ANTHROPIC_API_KEY`.
 

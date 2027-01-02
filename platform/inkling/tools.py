@@ -12,6 +12,8 @@ from typing import Any
 import asyncpg
 from pydantic_ai import ModelRetry, RunContext
 
+from inkling.outages import DatabaseUnavailable
+
 QUERY_RETRIES = 3
 """Failed queries in a row the model may try to fix, before the run stops."""
 
@@ -20,10 +22,6 @@ QUERY_RETRIES = 3
 # something Postgres doesn't support (0A), a query too complex (54) and a subquery returning more
 # than one row (21). Anything else, like a lost connection, is the database's trouble, not the query's.
 _THE_QUERYS_FAULT = ("21", "22", "25", "42", "0A", "54")
-
-
-class DatabaseUnavailable(Exception):
-    """The database failed in a way no change to the query can fix. It stops the run."""
 
 
 @dataclass(frozen=True)

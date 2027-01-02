@@ -15,6 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 import asyncpg
 
 from inkling.access import setup_analyst
+from inkling.outages import CANT_CONNECT, DatabaseUnavailable, cant_connect
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "collector" / "collector" / "migrations"
 APP = "ssicsim"
@@ -44,7 +45,10 @@ async def case_database(admin_url: str, events: Sequence[dict[str, Any]]) -> Asy
     suffix = uuid.uuid4().hex[:10]
     # The analyst can ask Postgres for both names, so neither says that this is an eval.
     name, role = f"inkling_{suffix}", f"inkling_analyst_{suffix}"
-    admin = await asyncpg.connect(admin_url)
+    try:
+        admin = await asyncpg.connect(admin_url)
+    except CANT_CONNECT as error:
+        raise DatabaseUnavailable(cant_connect("EVAL_DATABASE_URL", error)) from error
     try:
         await admin.execute(f'CREATE DATABASE "{name}"')
         try:
