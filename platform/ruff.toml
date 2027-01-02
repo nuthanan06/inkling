@@ -1,5 +1,5 @@
 extend = "../web-analytics-sdk/ruff.toml"
 # The platform needs Python 3.12 (see pyproject.toml); the shared file is set for the SDK's 3.11.
 target-version = "py312"
-# The evals' portal is code for the analyst to read, not to run, so it's left as it is.
-extend-exclude = ["evals/portal"]
+# The evals' portal is another app, with its own style, and the hidden tests run inside it.
+extend-exclude = ["evals/portal", "evals/hidden"]
