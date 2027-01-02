@@ -54,22 +54,27 @@ class QueryUnreadable(QueryRefused):
 
 def check_sql(sql: str) -> None:
     """Raise QueryRefused unless `sql` is one SELECT that reads only analyst_events."""
+    # Step 1: Parse the SQL into a tree, so text inside strings and comments can't be mistaken for commands.
     try:
         statements = [statement for statement in sqlglot.parse(sql, dialect="postgres") if statement]
     except (SqlglotError, RecursionError) as error:
         raise QueryUnreadable(
             "The query couldn't be read as one SELECT, so it didn't run. Write it more simply."
         ) from error
+    # Step 2: Allow exactly one statement, so nothing can be added after a semicolon.
     if len(statements) != 1:
         raise QueryRefused("Send one statement per call.")
     [statement] = statements
+    # Step 3: Allow only reads, looking through the whole tree for writes hidden in a WITH or subquery.
     if not isinstance(statement, (exp.Query, *_WRITES)):
         raise QueryUnreadable("The query isn't a SELECT, so it didn't run.")  # a typo, such as SELEKT 1
     if not isinstance(statement, exp.Query) or statement.find(*_WRITES):
         raise QueryRefused("Only reads are allowed: send one SELECT, or WITH ... SELECT.")
+    # Step 4: Allow only the view, names the query defines itself, and functions used as tables.
     for table in statement.find_all(exp.Table):
         if not _may_read(table):
             raise QueryRefused(f"{ONLY_THE_VIEW} The query also names {table.sql(dialect='postgres')}.")
+    # Step 5: Refuse functions that reach past the view, such as pg_read_file, or only wait, such as pg_sleep.
     for function in statement.find_all(exp.Func):
         name = function.name if isinstance(function, exp.Anonymous) else function.sql_name()
         if _REFUSED_FUNCTIONS.fullmatch(name):
