@@ -48,6 +48,21 @@ The server half runs, with SQLite for its database and tests of its own in `port
 
 Each run's finding, transcript and token counts are saved in `evals/results/` (not committed) as soon as it ends, so stopping early keeps the runs you've paid for.
 
+## Fixes
+
+```sh
+uv run python -m evals.fix
+```
+
+The same three bugs, for the coding agent. Each run starts from a finding the analyst made in a real run (`findings/`), as if you'd just approved it, and the agent gets a fresh clone of `portal/`. Docker has to be running. It costs money too: `--runs` is 1 unless you say, and `--case`, `--model` and `--max-cost` work as above.
+
+- **A run is right** when its fix passes the bug's test in `hidden/`, which the agent never sees, and every test the portal has. Both run after it has submitted.
+- **A bug passes** with at least 4 of 5 runs right, and **the evals pass** when 2 of the 3 bugs do.
+
+Each run's diff and transcript are saved in `evals/results/`, in a file ending in `-fix.json`.
+
+## Not graded yet
+
 Two things aren't graded yet:
 
 - **Whether the explanation is the right one.** A run that names the right file for the wrong reason still counts. That needs a person, or a grader model, reading the findings.
