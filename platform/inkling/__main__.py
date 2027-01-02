@@ -26,10 +26,11 @@ from inkling.analyst import ModelUnusable, at_time, build_analyst, build_investi
 from inkling.coding import MAX_STEPS as FIX_STEPS
 from inkling.models import Signal
 from inkling.outages import CANT_CONNECT, DatabaseUnavailable, cant_connect, explain
+from inkling.pull_request import GitHub
 from inkling.repo import AppRepo, RepoUnusable, load_repo
 from inkling.store import RunRecord, Store, open_store
 from inkling.tools import AnalystDeps
-from inkling.worker import CANT_TEST, Investigate, Job, Worker, WriteFix
+from inkling.worker import CANT_TEST, Investigate, Job, OpenPr, Worker, WriteFix
 
 INVESTIGATE_STEPS = 30
 """An investigation narrows down, then checks its own explanation, so it gets more steps than a question."""
@@ -60,13 +61,16 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         "fix", help="Have the coding agent fix one approved finding, and save the diff."
     )
     fix.add_argument("id", type=int, help="The finding's signal, as inkling findings lists it.")
-    for command in (worker, fix):
+    pr = commands.add_parser("pr", help="Open a draft pull request with a finding's fix.")
+    pr.add_argument("id", type=int, help="Its signal, as inkling findings lists it.")
+    pr.add_argument("--app", default="ssicsim", help="The app it's about (default: %(default)s).")
+    for command in (worker, fix, pr):
         command.add_argument(
             "--repo",
             type=Path,
-            required=command is fix,
+            required=command is not worker,
             help="The app's .toml file: its repository and how its tests run."
-            + ("" if command is fix else " With it, approved findings are fixed too."),
+            + (" With it, approved findings are fixed too." if command is worker else ""),
         )
     for command, steps in (
         (ask, harness.MAX_STEPS),
@@ -135,6 +139,13 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         return asyncio.run(_with_store(lambda store: _findings(store, args.id, args.all)))
     if args.command == "approve":
         return asyncio.run(_with_store(lambda store: _decide(store, args.id, None)))
+    if args.command == "pr":
+        try:
+            pr_repo = load_repo(args.repo)
+        except RepoUnusable as error:
+            print(error, file=sys.stderr)
+            return 2
+        return asyncio.run(_with_store(lambda store: _pr(store, args.id, args.app, pr_repo)))
     if args.command == "diff":
         return asyncio.run(_with_store(lambda store: _diff(store, args.id)))
     if args.command == "retry":
@@ -367,12 +378,27 @@ async def _fix(
         return 2
     app = context_path.stem
     job = WriteFix(store, repo, app=app, context=context, model=model, max_steps=max_steps)
+    return await _one(store, signal_id, job, app=app, needs="an approved finding")
+
+
+async def _pr(store: Store, signal_id: int, app: str, repo: AppRepo) -> int:
+    github = _github(repo)
+    if isinstance(github, str):
+        print(github, file=sys.stderr)
+        return 2
+    return await _one(store, signal_id, OpenPr(store, repo, github), app=app, needs="a tested fix")
+
+
+async def _one(store: Store, signal_id: int, job: Job, *, app: str, needs: str) -> int:
+    """Do one job on one signal, now."""
     await signals.put_back_abandoned(store)
+    row = await signals.get(store, signal_id)
+    if row is not None and row["app"] == app and row["status"] == job.stage.failed:
+        await signals.retry(store, signal_id)
     claimed = await signals.claim(store, app=app, stage=job.stage, signal_id=signal_id)
     if claimed is None:
-        row = await signals.get(store, signal_id)
         why = "there's no such signal" if row is None else f"it's {row['app']}'s, and {row['status']}"
-        print(f"Only an approved finding of {app} can be fixed. Signal {signal_id}: {why}.", file=sys.stderr)
+        print(f"This takes {needs} of {app}. Signal {signal_id}: {why}.", file=sys.stderr)
         return 1
     try:
         return 0 if await Worker(store, [job], app=app).work_on(job, claimed) else 1
@@ -381,6 +407,17 @@ async def _fix(
     except CANT_TEST as error:
         print(error, file=sys.stderr)
     return 1
+
+
+def _github(repo: AppRepo) -> GitHub | str:
+    """Where pull requests go, or why there can't be any. The token is read here, and given only to the code
+    that pushes."""
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if repo.github is None:
+        return f"{repo.url} isn't on GitHub, so there's nowhere to open a pull request."
+    if not token:
+        return "GITHUB_TOKEN isn't set, so no pull request can be opened."
+    return GitHub(repo.github, token)
 
 
 async def _retry(store: Store, signal_id: int) -> int:
@@ -434,9 +471,16 @@ async def _work(
         return 1
     deps = AnalystDeps(db=pool, code=code)
     app = context_path.stem
+    # What's furthest along goes first.
     jobs: list[Job] = [Investigate(store, deps, app=app, context=context, model=model, max_steps=max_steps)]
     if repo is not None:
-        jobs.append(WriteFix(store, repo, app=app, context=context, model=model, max_steps=fix_steps))
+        jobs.insert(0, WriteFix(store, repo, app=app, context=context, model=model, max_steps=fix_steps))
+        github = _github(repo)
+        if isinstance(github, GitHub):
+            jobs.insert(0, OpenPr(store, repo, github))
+            print(f"Each fix gets a draft pull request on {github.name}.")
+        else:
+            print(f"{github} Fixes are saved: inkling diff shows one.")
     try:
         await Worker(store, jobs, app=app).run(once=once)
     except ModelAPIError as error:

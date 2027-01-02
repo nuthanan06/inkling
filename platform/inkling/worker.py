@@ -1,5 +1,6 @@
 """The worker: takes the next pending signal, has the analyst investigate it, and saves what it found. Given
-the app's repository, it also has the coding agent fix each approved finding.
+the app's repository, it also has the coding agent fix each approved finding, and given a GitHub token, it
+opens a draft pull request with each fix.
 
 Whatever goes wrong, the signal doesn't get lost. If the run or the worker crashes, it goes back to
 waiting. If the worker is killed outright, it can't do that itself, so the next one to look sees that its
@@ -24,7 +25,9 @@ from pydantic_ai.models import Model
 from inkling import harness, signals
 from inkling.analyst import at_time, build_investigator
 from inkling.coding import write_fix
+from inkling.models import Fix
 from inkling.outages import PASSING, DatabaseUnavailable, explain
+from inkling.pull_request import Approved, GitHub, NotOpened, open_draft
 from inkling.repo import AppRepo, RepoUnusable
 from inkling.sandbox import SandboxUnavailable
 from inkling.signals import Claim, Stage
@@ -57,17 +60,24 @@ class Job(ABC):
 
     stage: Stage
 
-    def __init__(self, store: Store, *, app: str, context: str, model: Model, max_steps: int) -> None:
+    def __init__(self, store: Store) -> None:
         self.store = store
-        self.app = app
-        self.context = context
-        self.model = model
-        self.max_steps = max_steps
         self.record: RunRecord | None = None
 
     @abstractmethod
     async def work(self, claimed: Claim, out: TextIO | None) -> Callable[[], Awaitable[str | None]] | str:
         """Do it. Returns how to save the result, or why there is none."""
+
+
+class AgentJob(Job):
+    """A stage an agent does."""
+
+    def __init__(self, store: Store, *, app: str, context: str, model: Model, max_steps: int) -> None:
+        super().__init__(store)
+        self.app = app
+        self.context = context
+        self.model = model
+        self.max_steps = max_steps
 
     async def start(self, claimed: Claim, prompt: str) -> RunRecord:
         self.record = await self.store.start_run(
@@ -81,7 +91,7 @@ class Job(ABC):
         return self.record
 
 
-class Investigate(Job):
+class Investigate(AgentJob):
     """The analyst, on a pending signal."""
 
     stage = signals.INVESTIGATE
@@ -112,7 +122,7 @@ class Investigate(Job):
         return lambda: signals.settle(self.store, claimed, finding)
 
 
-class WriteFix(Job):
+class WriteFix(AgentJob):
     """The coding agent, on an approved finding."""
 
     stage = signals.FIX
@@ -141,6 +151,38 @@ class WriteFix(Job):
         if isinstance(patch, str):
             return f"{patch} Every step: inkling runs {run_id}"
         return lambda: signals.settle_fix(self.store, claimed, patch, run_id=run_id)
+
+
+class OpenPr(Job):
+    """A draft pull request for a fix. No agent, so no model and nothing to pay."""
+
+    stage = signals.OPEN_PR
+
+    def __init__(self, store: Store, repo: AppRepo, github: GitHub) -> None:
+        super().__init__(store)
+        self.repo = repo
+        self.github = github
+
+    async def work(self, claimed: Claim, out: TextIO | None) -> Callable[[], Awaitable[str | None]] | str:
+        row, fix = await signals.get(self.store, claimed.id), await signals.newest_fix(self.store, claimed.id)
+        # Only a fix whose tests passed is ever saved, and only an approved finding gets one.
+        assert row is not None and fix is not None and claimed.finding is not None
+        approved = Approved(
+            signal_id=claimed.id,
+            added_at=row["created_at"],
+            finding=claimed.finding,
+            fix=Fix.model_validate(fix["fix"]),
+            base=fix["base_commit"],
+            diff=fix["diff"],
+            test_output=fix["test_output"],
+            fixed_at=fix["created_at"],
+        )
+        try:
+            url = await open_draft(approved, self.repo, self.github)
+        except NotOpened as error:
+            return str(error)
+        print(f"Draft PR for signal {claimed.id}: {url}", file=out or sys.stdout, flush=True)
+        return lambda: signals.settle_pr(self.store, claimed, url)
 
 
 class Worker:

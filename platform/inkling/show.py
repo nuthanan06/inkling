@@ -95,16 +95,21 @@ def finding(row: asyncpg.Record, fix: asyncpg.Record | None = None) -> str:
     if fix is not None:
         lines += ["── Fix", textwrap.indent(_fix(fix["fix"]), "  ")]
         lines.append(f"── What it changes: inkling diff {row['id']}")
+    if row["pr_url"]:
+        lines.append(f"── Draft PR: {row['pr_url']}")
     if row["reason"]:
-        label = {"rejected": "Rejected", "failed": "No finding", "fix_failed": "No fix"}.get(
-            row["status"], "Last try"
-        )
+        label = {
+            "rejected": "Rejected",
+            "failed": "No finding",
+            "fix_failed": "No fix",
+            "pr_failed": "No PR",
+        }.get(row["status"], "Last try")
         lines.append(f"── {label}: {row['reason']}")
     if row["run_id"] is not None:
         lines.append(f"── Every step it took: inkling runs {row['run_id']}")
     if row["status"] == "needs_approval":
         lines.append(f'── inkling approve {row["id"]}, or inkling reject {row["id"]} --reason "..."')
-    if row["status"] in ("failed", "fix_failed"):
+    if row["status"] in ("failed", "fix_failed", "pr_failed"):
         lines.append(f"── To queue it again: inkling retry {row['id']}")
     return "\n".join(lines)
 

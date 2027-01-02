@@ -2,7 +2,7 @@
 
 A signal goes pending -> running -> needs_approval -> approved or rejected. A finding that there's no real
 problem, or that data is missing, has nothing to approve, so its signal is closed. An approved one goes on,
-approved -> fixing -> fixed.
+approved -> fixing -> fixed -> opening_pr -> pr_open.
 """
 
 from __future__ import annotations
@@ -20,7 +20,10 @@ from inkling.models import Finding, Signal
 from inkling.store import Store, clean
 
 WAITING = ("needs_approval",)
-WITH_FINDINGS = ("needs_approval", "approved", "rejected", "closed", "fixing", "fixed", "fix_failed")
+WITH_FINDINGS = (
+    *("needs_approval", "approved", "rejected", "closed"),
+    *("fixing", "fixed", "fix_failed", "opening_pr", "pr_open", "pr_failed"),
+)
 
 
 MAX_ATTEMPTS = 3
@@ -41,7 +44,8 @@ class Stage:
 
 INVESTIGATE = Stage("pending", "running", "failed")
 FIX = Stage("approved", "fixing", "fix_failed")
-STAGES = (INVESTIGATE, FIX)
+OPEN_PR = Stage("fixed", "opening_pr", "pr_failed")
+STAGES = (INVESTIGATE, FIX, OPEN_PR)
 
 
 @dataclass(frozen=True)
@@ -54,7 +58,7 @@ class Claim:
     signal: Signal
     stage: Stage
     finding: Finding | None
-    """What was approved, when the stage is FIX."""
+    """What was approved, in the stages after that."""
 
 
 class NotWaiting(Exception):
@@ -140,7 +144,7 @@ async def claim(
     )
     if row is None:
         return None
-    finding = Finding.model_validate(row["finding"]) if stage is FIX else None
+    finding = Finding.model_validate(row["finding"]) if stage is not INVESTIGATE else None
     return Claim(row["id"], token, Signal(summary=row["summary"], sql=row["sql"]), stage, finding)
 
 
@@ -164,7 +168,7 @@ async def settle_fix(store: Store, claimed: Claim, patch: Patch, *, run_id: int)
     """Save a fix that held. Returns the signal's new status, or None when it isn't this worker's any more."""
     async with store.pool.acquire() as conn, conn.transaction():
         status = await _update(
-            store, claimed, "status = 'fixed', claim = NULL, updated_at = now()", conn=conn
+            store, claimed, "status = 'fixed', attempts = 0, claim = NULL, updated_at = now()", conn=conn
         )
         if status is not None:
             await conn.execute(
@@ -177,6 +181,14 @@ async def settle_fix(store: Store, claimed: Claim, patch: Patch, *, run_id: int)
                 clean(patch.test_output),
             )
     return status
+
+
+async def settle_pr(store: Store, claimed: Claim, url: str) -> str | None:
+    """Save the pull request's link. Returns the signal's new status, or None when it isn't this worker's any
+    more."""
+    return await _update(
+        store, claimed, "status = 'pr_open', pr_url = $3, claim = NULL, updated_at = now()", url
+    )
 
 
 async def newest_fix(store: Store, signal_id: int) -> asyncpg.Record | None:

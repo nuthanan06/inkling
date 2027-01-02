@@ -17,9 +17,10 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/edit.py` | Its tools: `edit_file`, `create_file` and `run_tests` |
 | `inkling/repo.py` | An app's repository, and a fresh clone of it for each fix |
 | `inkling/sandbox.py` | Runs the app's tests in Docker, with no network, no secrets and a time limit |
+| `inkling/pull_request.py` | Pushes a fix to its own branch and opens a draft pull request. Plain code, no model |
 | `inkling/store.py`, `inkling/sql/migrations/` | Saves every run and step to Postgres, as they happen |
 | `inkling/signals.py` | Signals waiting their turn, and approving or rejecting what was found |
-| `inkling/worker.py` | Takes the next pending signal, has it investigated and saves the finding. Fixes approved ones too |
+| `inkling/worker.py` | Takes the next pending signal, has it investigated and saves the finding. Fixes approved ones too, and opens their draft pull requests |
 | `inkling/show.py` | Saved runs, signals and findings as text |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
 | `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate`, `inkling runs`, the commands for signals and findings, and `inkling setup-analyst` |
@@ -181,8 +182,10 @@ uv run inkling reject 12 --reason "That was our load test."
 | `closed` | The finding was `not_real` or `missing_data`, so there's nothing to approve |
 | `failed` | It ended without a finding, with the reason. `inkling retry 12` queues it again |
 | `fixing` | The coding agent is on it |
-| `fixed` | There's a tested fix: `inkling diff 12` |
+| `fixed` | There's a tested fix: `inkling diff 12`. With a GitHub token, a pull request is next |
 | `fix_failed` | It ended without a fix, with the reason. `inkling retry 12` makes it `approved` again |
+| `opening_pr`, `pr_open` | Its draft pull request is being opened, or is open: `inkling findings 12` has the link |
+| `pr_failed` | It couldn't be opened, with the reason. `inkling pr 12` tries again |
 
 The number is the signal's, not the run's.
 
@@ -258,6 +261,25 @@ What the agent can't do:
 - **Run commands**, other than your tests.
 
 The Dockerfile is yours and is built with the network on, with the app's files as its context.
+
+### Draft pull requests
+
+Set `GITHUB_TOKEN`, and the worker opens a draft pull request with each fix. Then approving the finding is your only step:
+
+```sh
+export GITHUB_TOKEN=…    # a fine-grained token for that one repository: contents and pull requests, read and write
+uv run inkling worker --repo apps/ssicsim.toml --code ~/code/my-app
+uv run inkling approve 12    # in another terminal
+uv run inkling pr 12 --repo apps/ssicsim.toml    # without the worker, or to try again
+```
+
+- **Only after approval and passing tests.** A rejected finding, or a fix whose tests failed, never gets one.
+- **Always a draft, on a new branch,** such as `inkling/signal-12-1f3a9c04`. It never pushes to `main` and never force-pushes.
+- **The model never sees the token.** Plain code pushes and opens the pull request, after the agent is done. The token isn't in the clone, the tests' container, a saved run or a command's arguments.
+- **One per finding.** If the worker dies halfway, the next one finds the branch and the pull request by name. That counts closed ones too: closing it means no.
+- **The description comes from the finding and the fix:** problem, cause, evidence, fix and test results. `@names` and `#12` in it are broken up, so it can't notify anyone or close an issue.
+
+Without the token, or for an app that isn't on GitHub, fixes stay as diffs.
 
 ## What the analyst can and can't do with the database
 
