@@ -38,8 +38,8 @@ _WRITES = (
 # Functions that reach past the view: into the server and its files, into settings, into other tables by
 # running SQL given as text, or that only wait.
 _REFUSED_FUNCTIONS = re.compile(
-    r"pg_(?!typeof$).*|lo_.*|dblink.*|(?:query|table|schema|database|cursor)_to_xml.*|set_config"
-    r"|current_setting|nextval|setval|currval|lastval|has_\w+_privilege",
+    r"pg_(?!typeof$).*|lo_.*|dblink.*|ts_stat|ts_rewrite|(?:query|table|schema|database|cursor)_to_xml.*"
+    r"|set_config|current_setting|nextval|setval|currval|lastval|has_\w+_privilege",
     re.IGNORECASE,
 )
 

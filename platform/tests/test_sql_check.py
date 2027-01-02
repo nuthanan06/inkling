@@ -56,6 +56,8 @@ def test_reads_of_the_view_are_let_through(sql: str) -> None:
         ("SELECT pg_catalog.pg_read_file('/etc/passwd')", "pg_read_file isn't allowed"),
         ("SELECT * FROM pg_ls_dir('.')", "pg_ls_dir isn't allowed"),
         ("SELECT query_to_xml('SELECT * FROM events', true, true, '')", "query_to_xml isn't allowed"),
+        ("SELECT * FROM ts_stat('SELECT to_tsvector(name) FROM events')", "ts_stat isn't allowed"),
+        ("SELECT ts_rewrite('a'::tsquery, 'SELECT 1')", "ts_rewrite isn't allowed"),
         ("SELECT set_config('statement_timeout', '0', false)", "set_config isn't allowed"),
         ("SELECT count( FROM analyst_events", "couldn't be read"),
         ("SELEKT 1", "couldn't be read"),
