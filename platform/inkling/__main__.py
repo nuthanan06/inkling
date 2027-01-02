@@ -56,7 +56,8 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         command.add_argument(
             "--model",
             default=os.environ.get("INKLING_MODEL"),
-            help="A Pydantic AI model name, e.g. openai:gpt-6.3-astra (default: INKLING_MODEL, else Claude).",
+            help="A Pydantic AI model name, e.g. openai:gpt-6.3-astra or google:gemini-3.8-flash "
+            "(default: INKLING_MODEL, else Claude).",
         )
         command.add_argument(
             "--max-steps",
