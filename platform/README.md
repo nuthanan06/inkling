@@ -1,6 +1,6 @@
 # platform
 
-The agents that read an app's events and explain what they find. The plan has five: instrumentation, scout, analyst, coding and verification. This folder has the first, the **analyst**, built on [Pydantic AI](https://ai.pydantic.dev) with Claude Opus 5.5.
+The agents that read an app's events and explain what they find. The plan has five: instrumentation, scout, analyst, coding and verification. This folder has two of them, the **analyst** and the **coding** agent, built on [Pydantic AI](https://ai.pydantic.dev) with Claude Opus 5.5.
 
 | File | What it is |
 | --- | --- |
@@ -13,16 +13,21 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/tools.py` | Its tool, `query_events`: one read-only SQL query over the app's events |
 | `inkling/sql_check.py` | Checks the model's SQL before it runs: one `SELECT` that reads only `analyst_events` |
 | `inkling/outages.py` | What happens when the model's API or Postgres fails: wait, or stop and say why |
+| `inkling/coding.py`, `inkling/coding.md` | The coding agent: an approved finding in, a tested fix out, and its own instructions |
+| `inkling/edit.py` | Its tools: `edit_file`, `create_file` and `run_tests` |
+| `inkling/repo.py` | An app's repository, and a fresh clone of it for each fix |
+| `inkling/sandbox.py` | Runs the app's tests in Docker, with no network, no secrets and a time limit |
+| `inkling/pull_request.py` | Pushes a fix to its own branch and opens a draft pull request. Plain code, no model |
 | `inkling/store.py`, `inkling/sql/migrations/` | Saves every run and step to Postgres, as they happen |
 | `inkling/signals.py` | Signals waiting their turn, and approving or rejecting what was found |
-| `inkling/worker.py` | Takes the next pending signal, has it investigated and saves the finding |
+| `inkling/worker.py` | Takes the next pending signal, has it investigated and saves the finding. Fixes approved ones too, and opens their draft pull requests |
 | `inkling/show.py` | Saved runs, signals and findings as text |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
 | `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate`, `inkling runs`, the commands for signals and findings, and `inkling setup-analyst` |
 | `inkling.md` | What inkling is: how events get here, the five agents and the rules they work under. Every agent gets it |
 | `inkling/prompt.md` | The analyst's own instructions |
 | `apps/ssicsim.md` | What the agents know about one app beyond its events: its goals, key flows, events, what's normal and its targets. For now, the SSICSIM admin portal |
-| `evals/` | Three real problems and one false alarm, with a runner that grades the analyst over several runs each: see [`evals/README.md`](evals/README.md) |
+| `evals/` | Four real problems, one false alarm and one the events can't settle, with a runner that grades the agents over several runs each, from signal to fix: see [`evals/README.md`](evals/README.md) |
 | `scripts/seed_portal_events.py` | Two weeks of normal portal use, sent through a collector |
 
 ## Asking a question
@@ -173,9 +178,14 @@ uv run inkling reject 12 --reason "That was our load test."
 | `pending` | Waiting to be investigated |
 | `running` | Being investigated |
 | `needs_approval` | A `real` finding is waiting for you |
-| `approved`, `rejected` | You decided. It can't be changed after, and a rejection keeps its reason |
+| `approved`, `rejected` | You decided. It can't be changed after, and a rejection keeps its reason. An approved one waits to be fixed |
 | `closed` | The finding was `not_real` or `missing_data`, so there's nothing to approve |
 | `failed` | It ended without a finding, with the reason. `inkling retry 12` queues it again |
+| `fixing` | The coding agent is on it |
+| `fixed` | There's a tested fix: `inkling diff 12`. With a GitHub token, a pull request is next |
+| `fix_failed` | It ended without a fix, with the reason. `inkling retry 12` makes it `approved` again |
+| `opening_pr`, `pr_open` | Its draft pull request is being opened, or is open: `inkling findings 12` has the link |
+| `pr_failed` | It couldn't be opened, with the reason. `inkling pr 12` tries again |
 
 The number is the signal's, not the run's.
 
@@ -214,6 +224,63 @@ uv run inkling investigate signal.json --code ~/code/ssicsim-admin
 - **A real finding names where in the code the cause is** (`code`: path, line, why), when the run has code. Each place must exist, with the line inside the file, or the finding goes back.
 - **Code is data, not instructions.** `prompt.md` says a comment that reads like an instruction isn't one.
 
+## Fixing a finding
+
+The coding agent takes an approved finding and ends with a tested fix, saved as a diff. It needs Docker running, and a file that says where the app's repository is and how its tests run:
+
+```toml
+# apps/ssicsim.toml. Folders are relative to this file
+url = "https://github.com/me/my-app"   # or a folder that's a git repository
+# branch = "main"                      # the default branch unless you say
+
+[tests]
+dockerfile = "ssicsim.Dockerfile"      # an image with the app's dependencies; its files go in /app
+command = ["npm", "test"]              # exits with 0 when every test passes
+folder = "tests"                       # where the tests are, which the agent may add to but not change
+seconds = 300                          # the time limit for one run
+```
+
+```sh
+uv run inkling fix 12 --repo apps/ssicsim.toml      # one approved finding
+uv run inkling worker --repo apps/ssicsim.toml      # investigates, and fixes what you approve
+uv run inkling diff 12 | git apply                  # in your own copy of the app
+```
+
+1. **A fresh clone.** Each run gets its own, deleted afterwards, so a bad edit can't affect anything else. The app's tests run on it first: if they already fail, they can't show whether a fix is right, so the run stops before it costs anything.
+2. **The agent works.** It reads the code, writes a test that fails because of the bug, makes the smallest fix and runs the tests. It gets 40 steps (`--max-steps`; `--fix-steps` for the worker).
+3. **Plain code checks what it submits.** The tests run on the fix, and the agent's own test runs on the code as it was. The fix goes back with what happened if it changes nothing outside the tests, if any test fails, or if its own test passes without the fix. A fix without a test has to say why there can't be one.
+4. **It's saved with the run:** the diff, the commit it applies to, and the tests' output. `inkling findings 12` shows what the agent said, and `inkling runs` every step.
+
+If it can't fix it, it says why, and the finding is `fix_failed`.
+
+What the agent can't do:
+
+- **Reach anything from the tests.** They run code a model wrote, so the container has no network, none of this computer's folders or environment variables, no privileges, and limits on memory (1 GB), processes and time. Files are copied in, and only what the tests print comes out, the last 12,000 characters of it.
+- **Change the app's own tests**, or anything in `.git` or `.github`, whose workflows run with the repository's secrets. Secret files, such as `.env`, can't be read or made.
+- **Change the wrong place.** `edit_file` replaces text that's in the file exactly once. If it's missing or there twice, nothing changes, and the agent is told.
+- **Run commands**, other than your tests.
+
+The Dockerfile is yours and is built with the network on, with the app's files as its context.
+
+### Draft pull requests
+
+Set `GITHUB_TOKEN`, and the worker opens a draft pull request with each fix. Then approving the finding is your only step:
+
+```sh
+export GITHUB_TOKEN=…    # a fine-grained token for that one repository: contents and pull requests, read and write
+uv run inkling worker --repo apps/ssicsim.toml --code ~/code/my-app
+uv run inkling approve 12    # in another terminal
+uv run inkling pr 12 --repo apps/ssicsim.toml    # without the worker, or to try again
+```
+
+- **Only after approval and passing tests.** A rejected finding, or a fix whose tests failed, never gets one.
+- **Always a draft, on a new branch,** such as `inkling/signal-12-1f3a9c04`. It never pushes to `main` and never force-pushes.
+- **The model never sees the token.** Plain code pushes and opens the pull request, after the agent is done. The token isn't in the clone, the tests' container, a saved run or a command's arguments.
+- **One per finding.** If the worker dies halfway, the next one finds the branch and the pull request by name. That counts closed ones too: closing it means no.
+- **The description comes from the finding and the fix:** problem, cause, evidence, fix and test results. `@names` and `#12` in it are broken up, so it can't notify anyone or close an issue.
+
+Without the token, or for an app that isn't on GitHub, fixes stay as diffs.
+
 ## What the analyst can and can't do with the database
 
 The model writes its own SQL, so the limits are in the database, not the prompt:
@@ -242,7 +309,7 @@ The role has no password, which is enough on a database that trusts local connec
 TEST_DATABASE_URL=postgresql://localhost/postgres uv run pytest
 ```
 
-The database tests make a database of their own with the collector's real migrations and two analyst roles, and drop all of it after. Without `TEST_DATABASE_URL` they're skipped (CI requires it). The seed test checks every seeded event against the event schema, and that the seed sends exactly the events `apps/ssicsim.md` lists.
+The database tests make a database of their own with the collector's real migrations and two analyst roles, and drop all of it after. Without `TEST_DATABASE_URL` they're skipped (CI requires it). So are the sandbox's tests when Docker isn't running. The seed test checks every seeded event against the event schema, and that the seed sends exactly the events `apps/ssicsim.md` lists.
 
 The tests use Pydantic AI's scripted models (`TestModel`, `FunctionModel`), and `tests/conftest.py` blocks real model requests, so they never call Claude or cost anything. One test builds a real Claude request on a fake transport, to check what would be sent.
 

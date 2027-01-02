@@ -1,0 +1,64 @@
+{
+  "verdict": "real",
+  "evidence": [
+    {
+      "claim": "Rerunning the signal's query shows 6 sends. The 3 before Dec 26 had 0 failed. Since then, the payment_reminder send to 241 recipients had 41 failed and the logistics_update send to 118 had 18 failed. The one send to exactly 50 recipients had 0 failed.",
+      "sql": "SELECT occurred_at, properties->>'template_id' AS template, (properties->>'recipient_count')::int AS recipients, (properties->>'failed_count')::int AS failed FROM analyst_events WHERE name = 'email_send_completed' ORDER BY occurred_at",
+      "numbers": [
+        241.0,
+        41.0,
+        118.0,
+        18.0,
+        50.0,
+        0.0
+      ]
+    },
+    {
+      "claim": "Every send whose failures are reported comes from app 2.4.0, and each failed_count equals recipient_count mod 50 (241 gives 41, 118 gives 18, 50 gives 0), so 17.0% and 15.3% of recipients were dropped. On 2.3.0, sends with remainders of 42, 31 and 42 had 0 failed.",
+      "sql": "SELECT occurred_at, context->>'app_version' AS app_version, user_id, properties->>'template_id' AS template, (properties->>'recipient_count')::int AS recipients, (properties->>'failed_count')::int AS failed, (properties->>'recipient_count')::int % 50 AS remainder_mod_50, round(100.0 * (properties->>'failed_count')::int / (properties->>'recipient_count')::int, 1) AS failed_pct FROM analyst_events WHERE name = 'email_send_completed' ORDER BY occurred_at",
+      "numbers": [
+        41.0,
+        18.0,
+        17.0,
+        15.3,
+        42.0,
+        31.0
+      ]
+    },
+    {
+      "claim": "By version: 2.3.0 had 3 sends with 0 of 315 recipients failed. 2.4.0 had 3 sends with 59 of 409 recipients failed (14.4%, against a target under 1%), and in all 3 of those sends failed_count equals recipient_count mod 50.",
+      "sql": "SELECT context->>'app_version' AS app_version, count(*) AS sends, sum((properties->>'recipient_count')::int) AS recipients, sum((properties->>'failed_count')::int) AS failed, round(100.0 * sum((properties->>'failed_count')::int) / sum((properties->>'recipient_count')::int), 1) AS failed_pct, count(*) FILTER (WHERE (properties->>'failed_count')::int = (properties->>'recipient_count')::int % 50) AS sends_failed_equals_remainder_mod_50 FROM analyst_events WHERE name = 'email_send_completed' GROUP BY 1 ORDER BY 1",
+      "numbers": [
+        3.0,
+        0.0,
+        315.0,
+        409.0,
+        59.0,
+        14.4,
+        3.0
+      ]
+    }
+  ],
+  "code": [
+    {
+      "path": "server/emailer.py",
+      "line": 13,
+      "why": "The batching loop `range(0, len(recipients) - BATCH_SIZE + 1, BATCH_SIZE)` only covers full batches of 50. The last partial batch (len % 50 recipients) is never passed to send_batch, so those delegates never get the email and are counted as failed."
+    },
+    {
+      "path": "server/emailer.py",
+      "line": 7,
+      "why": "BATCH_SIZE = 50 was added in 2.4.0 for the mail provider's rate limit. This change brought in the batching loop."
+    },
+    {
+      "path": "CHANGELOG.md",
+      "line": 7,
+      "why": "The 2.4.0 release (Dec 26) says 'The emailer sends in batches of 50'. Failures start with that release."
+    }
+  ],
+  "summary": "Since 2.4.0 (Dec 26), the emailer skips the last partial batch of each send: the last (recipient_count mod 50) recipients never get the email. So far 59 of 409 recipients (14.4%) were dropped, against a target under 1%.",
+  "scope": "All emailer sends on app 2.4.0. There have been 3 sends since Dec 28 (Toronto time), by 3 different staff (sec_01, sec_07, sec_03), using 3 templates. Any send whose recipient count isn't a multiple of 50 is hit, and the dropped recipients are the last ones in the list. The send of exactly 50 was unaffected. The 3 sends on 2.3.0 (Dec 15 to 21) had no failures. The sample is small (6 sends in all), but the failure count matches the formula exactly in every 2.4.0 send.",
+  "explanation": "Release 2.4.0 changed server/emailer.py to send in batches of 50. The loop on line 13 runs `for start in range(0, len(recipients) - BATCH_SIZE + 1, BATCH_SIZE)`, which stops before the final partial batch. A send to 241 recipients sends 4 batches (200) and silently skips 41. A send to 118 sends 2 batches (100) and skips 18. The skipped delegates are reported as failed_count = len(recipients) - sent. This isn't a delivery problem at the mail provider: those delegates are never handed to it at all. In practice, 41 delegates didn't get the payment reminder and 18 didn't get the logistics update. That hurts goal 3 (delegates hear from the secretariat) and possibly payment records (goal 2). The fix is to iterate over `range(0, len(recipients), BATCH_SIZE)`. Staff may also want to re-send to the skipped recipients, who are the last ones in each send's recipient list.",
+  "evidence_against": "I checked whether the failures could be real provider bounces, one user, or one template. They aren't. In all 3 sends on 2.4.0, failed_count equals recipient_count mod 50 exactly, which bounces wouldn't do. The failures span 3 users and 3 templates. The one 2.4.0 send with 0 failures had exactly 50 recipients, which the off-by-one predicts. On 2.3.0, sends with remainders of 42, 31 and 42 lost nothing, which rules out the counts lining up with mod 50 by chance. One caveat: the signal's 'most sends report dozens' holds for 2 of 3 sends, which lost 41 and 18. I didn't check whether send_batch itself can fail part of a batch. There's no event for that, and it isn't needed to explain these numbers.",
+  "missing": null
+}
