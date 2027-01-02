@@ -86,6 +86,14 @@ export OPENAI_API_KEY=…
 uv run inkling ask "Which pages get the most views?" --model openai:gpt-6.3-astra
 ```
 
+| Provider | Install | Key | `--model` |
+| --- | --- | --- | --- |
+| Claude (default) | nothing extra | `ANTHROPIC_API_KEY`, or `ant auth login` | `anthropic:claude-opus-5-5` |
+| OpenAI | `uv sync --extra openai` | `OPENAI_API_KEY` | `openai:gpt-6.3-astra` |
+| Gemini | `uv sync --extra google` | `GOOGLE_API_KEY` | `google:gemini-3.8-flash` |
+
+Set `INKLING_MODEL` to use one every time. `uv sync` removes extras you don't name, so to keep both, name both: `uv sync --extra openai --extra google`.
+
 Models other than Claude get none of Claude's settings (effort, refusal fallbacks, summarized thinking), since another API would refuse them; only the 16,000-token output cap carries over. Another Claude is `--model anthropic:claude-sonnet-5-5`.
 
 ## Investigating a signal
