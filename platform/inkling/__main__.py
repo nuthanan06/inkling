@@ -7,23 +7,27 @@ import argparse
 import asyncio
 import os
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from signal import SIGTERM
+from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
 import asyncpg
 from pydantic import ValidationError
+from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.models import Model
 
 from inkling import harness, show, signals
 from inkling.access import APP_NAME, setup_analyst
 from inkling.analyst import ModelUnusable, at_time, build_analyst, build_investigator, choose_model
 from inkling.models import Signal
-from inkling.outages import CANT_CONNECT, DatabaseUnavailable, cant_connect
+from inkling.outages import CANT_CONNECT, DatabaseUnavailable, cant_connect, explain
 from inkling.store import RunRecord, Store, open_store
 from inkling.tools import AnalystDeps
+from inkling.worker import Worker
 
 INVESTIGATE_STEPS = 30
 """An investigation narrows down, then checks its own explanation, so it gets more steps than a question."""
@@ -43,7 +47,15 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         type=Path,
         help='A JSON file: {"summary": "what looks wrong", "sql": "the query that shows it"}.',
     )
-    for command, steps in ((ask, harness.MAX_STEPS), (investigate, INVESTIGATE_STEPS)):
+    worker = commands.add_parser(
+        "worker", help="Investigate pending signals as they come, until you stop it with Ctrl-C."
+    )
+    worker.add_argument("--once", action="store_true", help="Stop when no signal is waiting.")
+    for command, steps in (
+        (ask, harness.MAX_STEPS),
+        (investigate, INVESTIGATE_STEPS),
+        (worker, INVESTIGATE_STEPS),
+    ):
         command.add_argument(
             "--context",
             type=Path,
@@ -87,6 +99,8 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     findings.add_argument("--all", action="store_true", help="Also those approved, rejected or closed.")
     approve = commands.add_parser("approve", help="Approve a finding.")
     approve.add_argument("id", type=int, help="Its signal, as inkling findings lists it.")
+    retry = commands.add_parser("retry", help="Queue a failed signal again.")
+    retry.add_argument("id", type=int, help="The signal, as inkling signals lists it.")
     reject = commands.add_parser("reject", help="Reject a finding, and say why.")
     reject.add_argument("id", type=int, help="Its signal, as inkling findings lists it.")
     reject.add_argument("--reason", required=True, help="Why, in a sentence. It's kept with the finding.")
@@ -100,6 +114,8 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         return asyncio.run(_with_store(lambda store: _findings(store, args.id, args.all)))
     if args.command == "approve":
         return asyncio.run(_with_store(lambda store: _decide(store, args.id, None)))
+    if args.command == "retry":
+        return asyncio.run(_with_store(lambda store: _retry(store, args.id)))
     if args.command == "reject":
         if not args.reason.strip():
             parser.error("--reason can't be empty")
@@ -124,6 +140,10 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
         except ModelUnusable as error:
             print(error, file=sys.stderr)
             return 2
+    if args.command == "worker":
+        return _until_stopped(
+            _with_store(lambda store: _work(store, args.context, args.code, args.max_steps, model, args.once))
+        )
     question: str | Signal
     if args.command == "investigate":
         read = _read_signal(args.signal)
@@ -273,6 +293,65 @@ async def _decide(store: Store, signal_id: int, reason: str | None) -> int:
         print(error, file=sys.stderr)
         return 1
     print(f"{row['status'].capitalize()} signal {signal_id}: {row['finding']['summary']}")
+    return 0
+
+
+async def _retry(store: Store, signal_id: int) -> int:
+    try:
+        await signals.retry(store, signal_id)
+    except signals.NotWaiting as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"Signal {signal_id} is pending again.")
+    return 0
+
+
+def _until_stopped(work: Coroutine[Any, Any, int]) -> int:
+    """Run until it ends, Ctrl-C, or a `kill`, which gets the same chance to clean up as Ctrl-C."""
+
+    async def run() -> int:
+        task = asyncio.current_task()
+        assert task is not None
+        asyncio.get_running_loop().add_signal_handler(SIGTERM, task.cancel)
+        return await work
+
+    try:
+        return asyncio.run(run())
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        print("Stopped.")
+        return 130
+
+
+async def _work(
+    store: Store, context_path: Path, code: Path | None, max_steps: int, model: Model, once: bool
+) -> int:
+    url = os.environ.get("ANALYST_DATABASE_URL", "").strip()
+    if not url:
+        print("ANALYST_DATABASE_URL isn't set: point it at the database as an analyst role.", file=sys.stderr)
+        return 2
+    try:
+        context = context_path.read_text()
+        at_time("", datetime.now(UTC), context)
+    except OSError as error:
+        print(f"Can't read the app's file at {context_path}: {error.strerror}.", file=sys.stderr)
+        return 2
+    except ZoneInfoNotFoundError as error:
+        print(f"The Timezone in {context_path} isn't one: {error.args[0]}.", file=sys.stderr)
+        return 2
+    try:
+        pool = await asyncpg.create_pool(url, min_size=1, max_size=2)
+    except CANT_CONNECT as error:
+        print(cant_connect("ANALYST_DATABASE_URL", error), file=sys.stderr)
+        return 1
+    deps = AnalystDeps(db=pool, code=code)
+    app = context_path.stem
+    try:
+        await Worker(store, deps, app=app, context=context, model=model, max_steps=max_steps).run(once=once)
+    except ModelAPIError as error:
+        print(f"{explain(error)} The worker stopped.", file=sys.stderr)
+        return 1
+    finally:
+        await pool.close()
     return 0
 
 

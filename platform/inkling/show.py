@@ -84,11 +84,14 @@ def finding(row: asyncpg.Record) -> str:
     if row["finding"] is not None:
         lines += ["── Finding", textwrap.indent(_finding(row["finding"]), "  ")]
     if row["reason"]:
-        lines.append(f"── {'Rejected' if row['status'] == 'rejected' else 'No finding'}: {row['reason']}")
+        label = {"rejected": "Rejected", "failed": "No finding"}.get(row["status"], "Last try")
+        lines.append(f"── {label}: {row['reason']}")
     if row["run_id"] is not None:
         lines.append(f"── Every step it took: inkling runs {row['run_id']}")
     if row["status"] == "needs_approval":
         lines.append(f'── inkling approve {row["id"]}, or inkling reject {row["id"]} --reason "..."')
+    if row["status"] == "failed":
+        lines.append(f"── To queue it again: inkling retry {row['id']}")
     return "\n".join(lines)
 
 

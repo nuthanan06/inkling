@@ -81,15 +81,19 @@ class Store:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self.pool = pool
 
-    async def start_run(self, *, app: str, model: str, question: str, signal: Signal | None) -> RunRecord:
+    async def start_run(
+        self, *, app: str, model: str, question: str, signal: Signal | None, signal_id: int | None = None
+    ) -> RunRecord:
         """A new run, saved as running. Pass it to harness.run, which fills it in."""
         run_id = await self.pool.fetchval(
-            "INSERT INTO runs (kind, app, model, question, signal) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+            "INSERT INTO runs (kind, app, model, question, signal, signal_id)"
+            " VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
             "ask" if signal is None else "investigate",
             app,
             model,
             clean(question),
             clean(signal.model_dump()) if signal is not None else None,
+            signal_id,
         )
         return RunRecord(self.pool, run_id)
 
@@ -123,6 +127,11 @@ class RunRecord:
         self._number = 0
         self._calls: list[dict[str, Any]] = []
         self._before = RunUsage()
+
+    @property
+    def steps(self) -> int:
+        """How many replies the model has given, each of them paid for."""
+        return self._number
 
     async def replied(self, response: ModelResponse, usage: RunUsage) -> None:
         """The model replied: a new step, before its tools run. `usage` is the run's, this reply included."""

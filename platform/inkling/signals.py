@@ -6,7 +6,10 @@ problem, or that data is missing, has nothing to approve, so its signal is close
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import timedelta
 
 import asyncpg
 
@@ -15,6 +18,23 @@ from inkling.store import Store, clean
 
 WAITING = ("needs_approval",)
 WITH_FINDINGS = ("needs_approval", "approved", "rejected", "closed")
+
+
+MAX_ATTEMPTS = 3
+"""Tries a signal gets. One that keeps failing halfway shouldn't be paid for forever."""
+
+GONE_AFTER = timedelta(seconds=60)
+"""A worker that hasn't been heard from for this long is taken to be dead."""
+
+
+@dataclass(frozen=True)
+class Claim:
+    """A signal one worker is working on. Its token stops a worker that was taken for dead from saving
+    over the one that took over."""
+
+    id: int
+    token: uuid.UUID
+    signal: Signal
 
 
 class NotWaiting(Exception):
@@ -79,3 +99,105 @@ async def _decide(store: Store, signal_id: int, status: str, reason: str | None)
     if signal is None:
         raise NotWaiting(f"There's no signal {signal_id}.")
     raise NotWaiting(f"Signal {signal_id} isn't waiting for approval: it's {signal['status']}.")
+
+
+async def claim(store: Store, *, app: str) -> Claim | None:
+    """Take the oldest pending signal of `app`, or None when there isn't one. Two workers never get the
+    same one."""
+    token = uuid.uuid4()
+    row = await store.pool.fetchrow(
+        "UPDATE signals SET status = 'running', claim = $2, heartbeat_at = now(), updated_at = now(),"
+        " attempts = attempts + 1, reason = NULL"
+        " WHERE id = (SELECT id FROM signals WHERE status = 'pending' AND app = $1"
+        " ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *",
+        app,
+        token,
+    )
+    if row is None:
+        return None
+    return Claim(row["id"], token, Signal(summary=row["summary"], sql=row["sql"]))
+
+
+async def beat(store: Store, claimed: Claim) -> bool:
+    """Say the worker is alive. False when the signal isn't its any more."""
+    return await _update(store, claimed, "heartbeat_at = now()") is not None
+
+
+async def settle(store: Store, claimed: Claim, finding: Finding) -> str | None:
+    """Save the finding. Returns the signal's new status, or None when the signal isn't its any more."""
+    return await _update(
+        store,
+        claimed,
+        "status = $3, finding = $4, claim = NULL, updated_at = now()",
+        status_for(finding),
+        clean(finding.model_dump(mode="json")),
+    )
+
+
+async def fail(store: Store, claimed: Claim, reason: str) -> str | None:
+    """The run ended by itself without a finding. Trying again would likely end the same way."""
+    return await _update(
+        store,
+        claimed,
+        "status = 'failed', reason = $3, claim = NULL, updated_at = now()",
+        clean(reason),
+    )
+
+
+async def put_back(store: Store, claimed: Claim, reason: str, *, counts: bool) -> str | None:
+    """Back to pending after a crash or an outage, or failed when it's had its tries. With `counts` false,
+    this one isn't counted as a try. Returns which, or None when the signal isn't its any more."""
+    return await _update(
+        store,
+        claimed,
+        "attempts = attempts - $3, claim = NULL, updated_at = now(), reason = $4,"
+        " status = CASE WHEN attempts - $3 >= $5 THEN 'failed' ELSE 'pending' END",
+        0 if counts else 1,
+        clean(reason),
+        MAX_ATTEMPTS,
+    )
+
+
+async def put_back_abandoned(store: Store) -> Sequence[int]:
+    """Put back the signals of workers that died, and mark their runs. Returns the signals' ids."""
+    async with store.pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch(
+            "UPDATE signals SET claim = NULL, updated_at = now(), reason = 'Its worker died.',"
+            " status = CASE WHEN attempts >= $2 THEN 'failed' ELSE 'pending' END"
+            " WHERE status = 'running' AND heartbeat_at < now() - $1::interval RETURNING id",
+            GONE_AFTER,
+            MAX_ATTEMPTS,
+        )
+        ids = [row["id"] for row in rows]
+        await conn.execute(
+            "UPDATE runs SET status = 'interrupted', reason = 'Its worker died.', ended_at = now()"
+            " WHERE signal_id = ANY ($1) AND status = 'running'",
+            ids,
+        )
+    return ids
+
+
+async def retry(store: Store, signal_id: int) -> None:
+    """Queue a failed signal again, with all its tries."""
+    queued = await store.pool.fetchval(
+        "UPDATE signals SET status = 'pending', attempts = 0, reason = NULL, updated_at = now()"
+        " WHERE id = $1 AND status = 'failed' RETURNING id",
+        signal_id,
+    )
+    if queued is None:
+        signal = await get(store, signal_id)
+        if signal is None:
+            raise NotWaiting(f"There's no signal {signal_id}.")
+        raise NotWaiting(f"Only a failed signal can be tried again, and {signal_id} is {signal['status']}.")
+
+
+async def _update(store: Store, claimed: Claim, change: str, *args: object) -> str | None:
+    """Change a signal, if it's still this worker's, and return its status. `change` is SQL written here,
+    never input."""
+    status: str | None = await store.pool.fetchval(
+        f"UPDATE signals SET {change} WHERE id = $1 AND claim = $2 AND status = 'running' RETURNING status",
+        claimed.id,
+        claimed.token,
+        *args,
+    )
+    return status

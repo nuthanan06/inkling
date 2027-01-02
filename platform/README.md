@@ -15,6 +15,7 @@ The agents that read an app's events and explain what they find. The plan has fi
 | `inkling/outages.py` | What happens when the model's API or Postgres fails: wait, or stop and say why |
 | `inkling/store.py`, `inkling/sql/migrations/` | Saves every run and step to Postgres, as they happen |
 | `inkling/signals.py` | Signals waiting their turn, and approving or rejecting what was found |
+| `inkling/worker.py` | Takes the next pending signal, has it investigated and saves the finding |
 | `inkling/show.py` | Saved runs, signals and findings as text |
 | `inkling/access.py`, `inkling/sql/analyst_access.sql` | A database role per app that can read that app's events and nothing else |
 | `inkling/__main__.py` | The command line: `inkling ask`, `inkling investigate`, `inkling runs`, the commands for signals and findings, and `inkling setup-analyst` |
@@ -159,6 +160,7 @@ A signal can also wait its turn in the table `signals`, which needs `DATABASE_UR
 
 ```sh
 uv run inkling add-signal signal.json   # --app, ssicsim unless you say
+uv run inkling worker                   # investigates them as they come, until Ctrl-C
 uv run inkling signals                  # the newest 20, and where each one is
 uv run inkling findings                 # what's waiting for you (--all for the rest)
 uv run inkling findings 12              # one in full, with its evidence
@@ -173,9 +175,22 @@ uv run inkling reject 12 --reason "That was our load test."
 | `needs_approval` | A `real` finding is waiting for you |
 | `approved`, `rejected` | You decided. It can't be changed after, and a rejection keeps its reason |
 | `closed` | The finding was `not_real` or `missing_data`, so there's nothing to approve |
-| `failed` | It ended without a finding, with the reason |
+| `failed` | It ended without a finding, with the reason. `inkling retry 12` queues it again |
 
 The number is the signal's, not the run's.
+
+`worker` takes `--context`, `--code`, `--model` and `--max-steps` like `investigate`, and works on the signals of the app `--context` names. With `--once` it stops when nothing is waiting. It needs both `DATABASE_URL` and `ANALYST_DATABASE_URL`, and saves every run.
+
+When something goes wrong, the signal isn't lost:
+
+- **The run crashes, or you stop the worker** (Ctrl-C or `kill`): the signal goes back to `pending`.
+- **The worker is killed outright, or the computer dies:** a running worker sends a heartbeat every 10 seconds. After 60 without one, the next worker puts the signal back.
+- **A short outage of the API or Postgres:** the signal goes back, and the worker goes on a minute later.
+- **A bad key, or no credit left:** the signal goes back and the worker stops, since every signal would fail the same way.
+- **3 tries, then `failed`**, so a signal that keeps crashing isn't paid for forever. Stopping the worker, or an outage before the model's first reply, doesn't count.
+- **A run that gives up**, such as at its step limit, makes the signal `failed` at once.
+
+You can run several workers: each signal goes to one.
 
 ### Looking at the code
 
