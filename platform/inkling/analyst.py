@@ -114,10 +114,11 @@ def choose_model(name: str | None) -> Model:
         raise ModelUnusable(f"Can't use the model {name!r}: {type(error).__name__}: {error}") from error
 
 
-def instructions_for(app: str) -> str:
-    """prompt.md, then inkling.md in <inkling>, then the app's own file (e.g. apps/ssicsim.md) in <app>."""
+def instructions_for(app: str, own: str = INSTRUCTIONS) -> str:
+    """An agent's own instructions (the analyst's prompt.md), then inkling.md in <inkling>, then the app's own
+    file (e.g. apps/ssicsim.md) in <app>."""
     inkling = INKLING_MD.read_text().strip()
-    return f"{INSTRUCTIONS}\n\n<inkling>\n{inkling}\n</inkling>\n\n<app>\n{app.strip()}\n</app>"
+    return f"{own}\n\n<inkling>\n{inkling}\n</inkling>\n\n<app>\n{app.strip()}\n</app>"
 
 
 def at_time(prompt: str, now: datetime, app: str) -> str:

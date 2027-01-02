@@ -1,4 +1,4 @@
-"""The analyst's view of the app's code: list_files, search_code and read_file, over one folder,
+"""The agents' view of the app's code: list_files, search_code and read_file, over one folder,
 read-only.
 
 They stay inside the folder given with --code: a path that leads out of it, directly or through a
@@ -16,13 +16,21 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePath
+from typing import Protocol
 
 import regex
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.tools import ToolDefinition
 
 from inkling.models import Finding
-from inkling.tools import AnalystDeps
+
+
+class HasCode(Protocol):
+    """What these tools need of an agent's deps."""
+
+    @property
+    def code(self) -> Path | None:
+        """The app's code. Without it, they aren't offered."""
 
 
 @dataclass(frozen=True)
@@ -65,12 +73,12 @@ SECRET_FILES = (
 goes by name, so a key typed into an ordinary file, such as config.py, is still read."""
 
 
-async def only_with_code(ctx: RunContext[AnalystDeps], tool: ToolDefinition) -> ToolDefinition | None:
+async def only_with_code(ctx: RunContext[HasCode], tool: ToolDefinition) -> ToolDefinition | None:
     """Offer a code tool only on runs that were given the app's code."""
     return tool if ctx.deps.code is not None else None
 
 
-async def list_files(ctx: RunContext[AnalystDeps], folder: str = ".") -> str:
+async def list_files(ctx: RunContext[HasCode], folder: str = ".") -> str:
     """List the files in the app's code, to see how it's laid out.
 
     A small folder is listed in full. A big one is shown one level deep, with how many files each
@@ -80,7 +88,7 @@ async def list_files(ctx: RunContext[AnalystDeps], folder: str = ".") -> str:
         folder: The folder, relative to the root of the code. All of it by default.
     """
     root = _root(ctx).resolve()
-    top = _contained(root, folder)
+    top = contained(root, folder)
     if not top.is_dir():
         raise ModelRetry(f"There's no folder {folder}. List the root to see what there is.")
     try:
@@ -110,7 +118,7 @@ async def list_files(ctx: RunContext[AnalystDeps], folder: str = ".") -> str:
     return "\n".join([f"{count}, shown one level deep.", *lines[: LIMITS.listed], *more])
 
 
-async def search_code(ctx: RunContext[AnalystDeps], pattern: str, glob: str | None = None) -> str:
+async def search_code(ctx: RunContext[HasCode], pattern: str, glob: str | None = None) -> str:
     """Search the app's code for a regular expression, line by line, like grep.
 
     Returns `path:line: text` for each match, paths relative to the root of the code. Folders such as
@@ -151,7 +159,7 @@ async def search_code(ctx: RunContext[AnalystDeps], pattern: str, glob: str | No
     return "\n".join([head, *found[: LIMITS.matches]])
 
 
-async def read_file(ctx: RunContext[AnalystDeps], path: str, start: int = 1, lines: int = 200) -> str:
+async def read_file(ctx: RunContext[HasCode], path: str, start: int = 1, lines: int = 200) -> str:
     """Read part of a file in the app's code, with line numbers.
 
     Args:
@@ -176,7 +184,7 @@ async def read_file(ctx: RunContext[AnalystDeps], path: str, start: int = 1, lin
     return "\n".join([f"{path}: {tail}", *shown])
 
 
-async def check_code(ctx: RunContext[AnalystDeps], finding: Finding) -> Finding:
+async def check_code(ctx: RunContext[HasCode], finding: Finding) -> Finding:
     """Output validator: every place in the code a finding names exists, and a real finding names one."""
     if ctx.deps.code is None:
         if finding.code:
@@ -207,13 +215,13 @@ async def check_code(ctx: RunContext[AnalystDeps], finding: Finding) -> Finding:
     return finding
 
 
-def _root(ctx: RunContext[AnalystDeps]) -> Path:
+def _root(ctx: RunContext[HasCode]) -> Path:
     if ctx.deps.code is None:
         raise ModelRetry("This run has no code to look at.")
     return ctx.deps.code
 
 
-def _contained(root: Path, path: str) -> Path:
+def contained(root: Path, path: str) -> Path:
     """`path` under `root`, or ModelRetry: never outside it, and never what the tools hide."""
     resolved_root = root.resolve()
     file = (resolved_root / path).resolve()
@@ -230,7 +238,7 @@ def _contained(root: Path, path: str) -> Path:
 
 def _inside(root: Path, path: str) -> Path:
     """The file at `path` under `root`, or ModelRetry."""
-    file = _contained(root, path)
+    file = contained(root, path)
     if not file.is_file():
         raise ModelRetry(f"There's no file {path}. Find the right path with search_code.")
     return file
@@ -247,7 +255,7 @@ def _text(file: Path) -> str:
 
 def hidden(relative: PurePath) -> bool:
     """Whether the tools hide this path, relative to the code's root: a secret, or in a skipped folder."""
-    return any(part in SKIPPED_DIRS for part in relative.parts) or any(
+    return any(part.lower() in SKIPPED_DIRS for part in relative.parts) or any(
         fnmatch.fnmatch(relative.name.lower(), pattern) for pattern in SECRET_FILES
     )
 

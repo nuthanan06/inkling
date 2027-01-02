@@ -33,4 +33,4 @@ Inkling watches how people use an app, finds what's broken, explains why and pro
 | `collector/` | Receives and stores events |
 | `platform/` | The agents. `inkling.md` is this file, `apps/` has one file per app, and `inkling/prompt.md` is the analyst's own instructions |
 
-So far only the analyst is built. The coding agent comes next, then the scout, verification and instrumentation agents.
+So far the analyst and the coding agent are built. The scout, verification and instrumentation agents come next.

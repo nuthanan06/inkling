@@ -1,0 +1,74 @@
+{
+  "verdict": "real",
+  "evidence": [
+    {
+      "claim": "Assignments exports: 1 clicked and 1 exported on Dec 21, then 4 clicked and 0 exported on Dec 28 and 2 clicked and 0 exported on Dec 29.",
+      "sql": "SELECT (occurred_at AT TIME ZONE 'America/Toronto')::date AS day, count(*) FILTER (WHERE name = 'csv_export_clicked') AS clicked, count(*) FILTER (WHERE name = 'csv_exported') AS exported FROM analyst_events WHERE name IN ('csv_export_clicked', 'csv_exported') AND properties->>'export_type' = 'assignments' GROUP BY 1 ORDER BY 1",
+      "numbers": [
+        1.0,
+        1.0,
+        4.0,
+        0.0,
+        2.0,
+        0.0
+      ]
+    },
+    {
+      "claim": "The break follows app version 2.4.0 (first seen Dec 26): on 2.3.0, 1 of 1 assignments export completed; on 2.4.0, 0 of 6 completed, each of the 6 clicks got a 500 from /api/export/assignments, across 3 staff, while the other export types still completed (2 of 2 on 2.4.0, 29 of 29 on 2.3.0).",
+      "sql": "SELECT context->>'app_version' AS app_version, count(*) FILTER (WHERE name='csv_export_clicked' AND properties->>'export_type'='assignments') AS assign_clicked, count(*) FILTER (WHERE name='csv_exported' AND properties->>'export_type'='assignments') AS assign_exported, count(*) FILTER (WHERE name='api_request_failed' AND properties->>'endpoint'='/api/export/assignments') AS assign_export_500s, count(DISTINCT user_id) FILTER (WHERE name='csv_export_clicked' AND properties->>'export_type'='assignments') AS users, count(*) FILTER (WHERE name='csv_export_clicked' AND properties->>'export_type'<>'assignments') AS other_clicked, count(*) FILTER (WHERE name='csv_exported' AND properties->>'export_type'<>'assignments') AS other_exported, min(occurred_at AT TIME ZONE 'America/Toronto') AS first_seen FROM analyst_events GROUP BY 1 ORDER BY 1",
+      "numbers": [
+        1.0,
+        1.0,
+        0.0,
+        6.0,
+        0.0,
+        6.0,
+        3.0,
+        2.0,
+        2.0,
+        29.0,
+        29.0
+      ]
+    },
+    {
+      "claim": "Before Dec 26 every export type completed (assignments 1/1, delegates 23/23, delegations 3/3, financial 3/3); since Dec 26, assignments are 0 of 6 while delegates are 2 of 2.",
+      "sql": "SELECT properties->>'export_type' AS export_type, (occurred_at AT TIME ZONE 'America/Toronto')::date >= date '2026-12-26' AS since_26, count(*) FILTER (WHERE name = 'csv_export_clicked') AS clicked, count(*) FILTER (WHERE name = 'csv_exported') AS exported FROM analyst_events WHERE name IN ('csv_export_clicked', 'csv_exported') GROUP BY 1,2 ORDER BY 1,2",
+      "numbers": [
+        1.0,
+        1.0,
+        6.0,
+        0.0,
+        23.0,
+        23.0,
+        2.0,
+        2.0,
+        3.0,
+        3.0,
+        3.0,
+        3.0
+      ]
+    }
+  ],
+  "code": [
+    {
+      "path": "server/export.py",
+      "line": 33,
+      "why": "Since 2.4.0, the assignments export looks up each row's `committee` value from assignments_view in a dict keyed by committee id (built on line 29). If the view's `committee` column holds the committee name and not its id, as the export's `committee` output column did before, or holds null for unassigned delegates, the lookup raises KeyError. The request then fails with a 500 before track('csv_exported') on line 23 runs."
+    },
+    {
+      "path": "server/export.py",
+      "line": 29,
+      "why": "Builds the committees dict keyed by id. The rows it's matched against come from assignments_view's `committee` column, not from a committee_id."
+    },
+    {
+      "path": "CHANGELOG.md",
+      "line": 6,
+      "why": "2.4.0 (Dec 26): 'The assignments export reads committees by id, since committees can now be renamed.' This is the change that added the lookup, and it ships the day the failures start."
+    }
+  ],
+  "summary": "The assignments CSV export has failed every time since version 2.4.0 (Dec 26): 6 of 6 clicks got a 500 from /api/export/assignments and none produced a csv_exported. The likely cause is the new committee-by-id lookup in server/export.py.",
+  "scope": "Only the assignments export, and only on app version 2.4.0, released Dec 26. Failures fall on Dec 28 (sec_06 and sec_02) and Dec 29 (sec_01): 3 staff, each of whom clicked twice and gave up. Delegates exports on 2.4.0 still complete (2 of 2). On 2.3.0, all 30 exports of every type completed, including the one assignments export on Dec 21. Covered all events through Dec 29, 2026 (Toronto time).",
+  "explanation": "Every assignments export click on 2.4.0 is followed about a second later by api_request_failed with status 500 on /api/export/assignments, from the same user and session, and never by csv_exported. In server/export.py, track('csv_exported') only runs after _rows() returns. In 2.4.0 _rows() was changed, per the CHANGELOG ('reads committees by id'), to map each row's `committee` through a dict keyed by committee id: `committees[a[\"committee\"]][\"name\"]`. assignments_view still returns a `committee` column, which was the human-readable value exported before, not a committee_id. So the lookup throws KeyError on the first row and the endpoint returns 500. The fix is to select committee_id from the view and look that up, or to use .get() with a fallback for null or unassigned rows. Impact: staff can't get assignments into the master Google Sheet during assignment season, which affects goals 1 and 2. It also misses the 'Exports finish: 99% within 10 s' target: 0 of 6 since Dec 26.",
+  "evidence_against": "I checked for boring causes. It isn't one user (3 staff hit it) or one session or one day (Dec 28 and 29). It isn't a tracking gap, where the export works but csv_exported goes missing: each click has a matching client-side 500 on the export endpoint, and csv_exported still arrives for delegates exports on the same version and day. It isn't a general server outage either: the only other api_request_failed since Dec 20 is a single /api/delegates 500 on Dec 26 under 2.3.0, and delegates exports kept working. One caveat: the baseline is thin, with only 1 assignments export before Dec 26. I also can't see assignments_view's definition in the repo, so the exact way the lookup fails (a name instead of an id, or a null committee) is inferred from the code and isn't confirmed. Either way, the line 33 lookup that 2.4.0 introduced is the only new code on this path.",
+  "missing": null
+}

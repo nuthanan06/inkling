@@ -27,6 +27,8 @@ from pydantic_ai.run import AgentRunResult
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from inkling.outages import DatabaseUnavailable, explain
+from inkling.repo import RepoUnusable
+from inkling.sandbox import SandboxUnavailable
 from inkling.store import RunRecord, errors_text, result_text
 
 MAX_STEPS = 20
@@ -139,9 +141,9 @@ async def run[DepsT, OutputT](
     after the model's tries to fix it, or the database or the model's API failed. What happened is printed.
 
     Pass a `usage` to have it filled in as the run goes, which also counts a run that stops. With
-    `raise_outages`, a DatabaseUnavailable or ModelAPIError is raised after it's printed, for a caller
-    that has to tell an outage from an agent that gave up. With a
-    `record`, every step is saved as it happens.
+    `raise_outages`, an outage of the database, the model's API or the tests' sandbox is raised after it's
+    printed, for a caller that has to tell an outage from an agent that gave up. With a `record`, every step
+    is saved as it happens.
     """
     printer = Printer(out if out is not None else sys.stdout)
     printer.line(f"── {heading}")
@@ -177,6 +179,11 @@ async def run[DepsT, OutputT](
         return None
     except DatabaseUnavailable as error:
         await end("failed", f"The database failed, which no change to the query can fix: {error}")
+        if raise_outages:
+            raise
+        return None
+    except (SandboxUnavailable, RepoUnusable) as error:
+        await end("failed", str(error))
         if raise_outages:
             raise
         return None
@@ -219,6 +226,8 @@ def _arguments(call: ToolCallPart) -> str:
     args = call.args_as_dict()
     if set(args) == {"sql"}:
         return str(args["sql"]).strip()
+    if any(isinstance(value, str) and "\n" in value for value in args.values()):  # code, as it is
+        return "\n".join(f"{name}:\n{textwrap.indent(str(value), '  ')}" for name, value in args.items())
     return call.args_as_json_str()
 
 
