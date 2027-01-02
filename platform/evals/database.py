@@ -54,12 +54,7 @@ async def case_database(admin_url: str, events: Sequence[dict[str, Any]]) -> Asy
         try:
             conn = await asyncpg.connect(with_parts(admin_url, database=name))
             try:
-                for migration in sorted(MIGRATIONS.glob("*.sql")):
-                    await conn.execute(migration.read_text())
-                await conn.copy_records_to_table(
-                    "events", records=[row(event) for event in events], columns=COLUMNS
-                )
-                await setup_analyst(conn, app=APP, role=role)
+                await fill(conn, events, role=role)
             finally:
                 await conn.close()
             yield with_parts(admin_url, user=role, database=name)
@@ -68,6 +63,14 @@ async def case_database(admin_url: str, events: Sequence[dict[str, Any]]) -> Asy
             await admin.execute(f'DROP ROLE IF EXISTS "{role}"')
     finally:
         await admin.close()
+
+
+async def fill(conn: asyncpg.Connection, events: Sequence[dict[str, Any]], *, role: str) -> None:
+    """Give a new database the collector's tables, these events, and an analyst role."""
+    for migration in sorted(MIGRATIONS.glob("*.sql")):
+        await conn.execute(migration.read_text())
+    await conn.copy_records_to_table("events", records=[row(event) for event in events], columns=COLUMNS)
+    await setup_analyst(conn, app=APP, role=role)
 
 
 def row(event: dict[str, Any]) -> tuple[Any, ...]:
