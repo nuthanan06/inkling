@@ -677,6 +677,7 @@ version = "0.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "asyncpg" },
+    { name = "httpx2" },
     { name = "pydantic-ai-slim", extra = ["anthropic"] },
     { name = "regex" },
     { name = "sqlglot" },
@@ -693,7 +694,6 @@ openai = [
 [package.dev-dependencies]
 dev = [
     { name = "asyncpg-stubs" },
-    { name = "httpx2" },
     { name = "jsonschema", extra = ["format-nongpl"] },
     { name = "mypy" },
     { name = "pytest" },
@@ -705,6 +705,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.30" },
+    { name = "httpx2", specifier = ">=2.18" },
     { name = "pydantic-ai-slim", extras = ["anthropic"], specifier = ">=2.85" },
     { name = "pydantic-ai-slim", extras = ["google"], marker = "extra == 'google'", specifier = ">=2.85" },
     { name = "pydantic-ai-slim", extras = ["openai"], marker = "extra == 'openai'", specifier = ">=2.85" },
@@ -716,7 +717,6 @@ provides-extras = ["openai", "google"]
 [package.metadata.requires-dev]
 dev = [
     { name = "asyncpg-stubs", specifier = ">=0.32.0" },
-    { name = "httpx2", specifier = ">=2.18" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.23" },
     { name = "mypy", specifier = ">=1.13" },
     { name = "pytest", specifier = ">=8" },

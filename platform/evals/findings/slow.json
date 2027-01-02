@@ -1,0 +1,60 @@
+{
+  "verdict": "real",
+  "evidence": [
+    {
+      "claim": "The signal holds. The daily median delegates-table load was 398 to 665 ms from Dec 15 to Dec 25. From Dec 26 it was 2724, 3473, 3456.5 and 3332.5 ms, with 1, 1, 10 and 4 loads.",
+      "sql": "SELECT (occurred_at AT TIME ZONE 'America/Toronto')::date AS day, percentile_cont(0.5) WITHIN GROUP (ORDER BY (properties->>'duration_ms')::int) AS p50_ms, count(*) AS loads FROM analyst_events WHERE name = 'query_completed' AND properties->>'query' = 'delegates' GROUP BY 1 ORDER BY 1",
+      "numbers": [
+        398.0,
+        665.0,
+        2724.0,
+        3473.0,
+        3456.5,
+        3332.5,
+        1.0,
+        10.0,
+        4.0
+      ]
+    },
+    {
+      "claim": "The slowdown follows app version 2.4.0 and only affects the delegates query. On 2.3.0, 71 delegates loads by 8 users had a median of 471 ms and 100% were under 2 s. On 2.4.0, 16 loads by 5 users had a median of 3402.5 ms and 0% were under 2 s. The assignments (405 ms), committees (244.5 ms) and templates queries on 2.4.0 stayed at 100% under 2 s. Row counts are normal (254 to 260), and the switch happened cleanly: the last 2.3.0 load was Dec 25 and the first 2.4.0 load was Dec 26.",
+      "sql": "SELECT context->>'app_version' AS app_version, properties->>'query' AS query, count(*) AS loads, count(DISTINCT user_id) AS users, percentile_cont(0.5) WITHIN GROUP (ORDER BY (properties->>'duration_ms')::int) AS p50_ms, round(100.0*avg(((properties->>'duration_ms')::int < 2000)::int),1) AS pct_under_2s, min((properties->>'row_count')::int) AS min_rows, max((properties->>'row_count')::int) AS max_rows, min(occurred_at AT TIME ZONE 'America/Toronto') AS first_seen, max(occurred_at AT TIME ZONE 'America/Toronto') AS last_seen FROM analyst_events WHERE name = 'query_completed' AND occurred_at >= timestamptz '2026-12-15 00:00 America/Toronto' AND occurred_at < timestamptz '2026-12-30 00:00 America/Toronto' GROUP BY 1,2 ORDER BY 2,1",
+      "numbers": [
+        71.0,
+        8.0,
+        471.0,
+        100.0,
+        16.0,
+        5.0,
+        3402.5,
+        0.0,
+        405.0,
+        244.5,
+        254.0,
+        260.0
+      ]
+    }
+  ],
+  "code": [
+    {
+      "path": "server/delegates.py",
+      "line": 10,
+      "why": "Version 2.4.0 added the payment-status column. It runs a separate payments query for each delegate in this loop, so one load of /api/delegates now makes about 1 + 260 database round-trips instead of 1. This is an N+1 query."
+    },
+    {
+      "path": "CHANGELOG.md",
+      "line": 5,
+      "why": "2.4.0 (Dec 26): 'The delegates table shows each delegate's payment status'. This release is the only change that lines up with when the slowdown started."
+    },
+    {
+      "path": "web/src/api.ts",
+      "line": 13,
+      "why": "duration_ms covers the whole /api/delegates round trip. This timing code didn't change, so the jump is real latency, not a change in how it's measured."
+    }
+  ],
+  "summary": "Since app version 2.4.0 shipped on Dec 26, the delegates table takes about 3.4 s to load, up from about 0.47 s. None of the 16 loads since then met the 2 s target. The cause is an N+1 payments query in the new payment-status column.",
+  "scope": "Covers Dec 15 to Dec 29, 2026, Toronto time. It affects only `query_completed` for `delegates` on /delegates, and every 2.4.0 load: 5 different staff users, on every day from Dec 26 to Dec 29. The assignments, committees and templates queries on 2.4.0 are as fast as before. All 2.3.0 loads were fast.",
+  "explanation": "Version 2.4.0 was released Dec 26 and added a payment-status column to the delegates table. In server/delegates.py, list_delegates now loops over every delegate and runs one `SELECT status FROM payments ... LIMIT 1` for each, an N+1 pattern. With about 260 delegates, each table load makes about 261 database queries in a row instead of 1. That raised the median load from 471 ms to 3402.5 ms, about 7 times slower. The target is 95% of loads under 2 s; 0% of 2.4.0 loads meet it. The fix is to fetch the latest payment status for all delegates in one query, with a join or lateral/DISTINCT ON subquery, or one batched lookup by delegate_id.",
+  "evidence_against": "I checked the boring causes, and none explains it:\n- **One user:** no. Five users on 2.4.0 were all slow, and the same users (for example sec_01, sec_02, sec_03) were fast on 2.3.0.\n- **Bigger table:** no. row_count rose only from 251 to 254–260, far too little to cause a 7x slowdown.\n- **Change in tracking:** no. The SDK is 1.0.0 and schema_version is 1 both before and after, and the timing code in api.ts is unchanged.\n- **General slowness of the server or network:** no. The other queries on 2.4.0 kept their normal speed.\n\nThere's one caveat: the low volume over the holidays (1 load each on Dec 26 and 27). But Dec 28 alone had 10 loads, all between 2179 and 4750 ms.",
+  "missing": null
+}

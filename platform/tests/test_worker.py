@@ -27,7 +27,7 @@ from inkling.__main__ import main
 from inkling.models import Finding
 from inkling.store import Store, open_store
 from inkling.tools import AnalystDeps
-from inkling.worker import Pace, Worker
+from inkling.worker import Investigate, Pace, Worker
 from tests.conftest import Database
 from tests.test_finding import APP, SIGNAL, finding, investigating
 
@@ -45,10 +45,8 @@ async def store(database: Database) -> AsyncIterator[Store]:
 
 def worker(store: Store, db: asyncpg.Pool, model: Model, *, max_steps: int = 10) -> Worker:
     out = io.StringIO()
-    deps = AnalystDeps(db=db)
-    return Worker(
-        store, deps, app="ssicsim", context=APP, model=model, max_steps=max_steps, pace=FAST, out=out
-    )
+    job = Investigate(store, AnalystDeps(db=db), app="ssicsim", context=APP, model=model, max_steps=max_steps)
+    return Worker(store, [job], app="ssicsim", pace=FAST, out=out)
 
 
 async def state(store: Store, signal_id: int) -> dict[str, Any]:

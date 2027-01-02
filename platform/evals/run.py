@@ -6,6 +6,9 @@ EVAL_DATABASE_URL must be able to create databases and roles: each case gets a d
 dropped afterwards. Every run is a real investigation with the chosen model, so it costs what a
 `inkling investigate` costs, times cases times runs.
 
+With --fix, each right finding of a real problem goes on to the coding agent, as if a person had approved it,
+and its fix has to pass a test the agent never saw.
+
 A run is right when its verdict is the case's, and for a real bug, when the finding names the file the
 bug is in. A run that stops without a finding is wrong. A case passes when at least 4 runs in 5 are
 right.
@@ -23,6 +26,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -37,10 +41,14 @@ from pydantic_ai.usage import RequestUsage, RunUsage
 
 from evals.cases import APP_FILE, CASES, CODE, NOW, Case
 from evals.database import case_database
+from evals.fixing import FixRun, fix_case
+from evals.repo import make_repo
 from inkling import harness
 from inkling.analyst import ModelUnusable, at_time, build_investigator, choose_model
 from inkling.models import Finding
 from inkling.outages import DatabaseUnavailable, explain
+from inkling.repo import AppRepo, RepoUnusable
+from inkling.sandbox import Sandbox, SandboxUnavailable
 from inkling.tools import AnalystDeps
 
 PASS_SHARE = 0.8
@@ -67,6 +75,8 @@ class Run:
     """The outage that ended the run, if one did. Such a run isn't scored."""
     finding: dict[str, Any] | None
     transcript: str
+    fix: FixRun | None = None
+    """What came of a right finding, with --fix. Its steps, tokens and cost are counted above too."""
 
 
 def grade(case: Case, finding: Finding | None) -> tuple[bool, str]:
@@ -75,17 +85,26 @@ def grade(case: Case, finding: Finding | None) -> tuple[bool, str]:
         return False, "stopped without a finding"
     if finding.verdict != case.expected:
         return False, f"said {finding.verdict}, not {case.expected}"
-    if case.code_path is not None and case.code_path not in {ref.path for ref in finding.code}:
+    right_files = {case.code_path, *case.also}
+    if case.code_path is not None and right_files.isdisjoint(ref.path for ref in finding.code):
         named = ", ".join(sorted({ref.path for ref in finding.code})) or "no file"
         return False, f"named {named}, not {case.code_path}"
     return True, "right"
 
 
 async def run_case(
-    case: Case, *, runs: int, model: Model, admin_url: str, done: Callable[[Run], bool], out: Any
+    case: Case,
+    *,
+    runs: int,
+    model: Model,
+    admin_url: str,
+    done: Callable[[Run], bool],
+    out: Any,
+    repo: AppRepo | None = None,
 ) -> None:
     """Run one case up to `runs` times, handing each run to `done` as soon as it's graded. `done` says
-    whether to go on."""
+    whether to go on. With `repo`, a right finding of a real problem goes on to the coding agent, and the
+    run is right only if its fix is."""
     app = APP_FILE.read_text()
     async with case_database(admin_url, case.events()) as analyst_url:
         pool = await asyncpg.create_pool(analyst_url, min_size=1, max_size=2)
@@ -113,13 +132,19 @@ async def run_case(
                 except (ModelAPIError, DatabaseUnavailable) as outage:
                     error = explain(outage) if isinstance(outage, ModelAPIError) else str(outage)
                     right, why, label = False, error, "ERROR"
+                steps, fix = transcript.getvalue().count("── Step "), None
+                if repo is not None and right and finding is not None and case.expected == "real":
+                    fix = await fix_case(case, finding, number, model=model, repo=repo, usage=usage)
+                    steps, error = steps + fix.steps, fix.error
+                    right, why = fix.right, "right, and fixed" if fix.right else f"no right fix: {fix.why}"
+                    label = "ERROR" if error else "right" if right else "WRONG"
                 run = Run(
                     case=case.name,
                     run=number,
                     right=right,
                     why=why,
                     verdict=finding.verdict if finding else None,
-                    steps=transcript.getvalue().count("── Step "),
+                    steps=steps,
                     input_tokens=usage.input_tokens,
                     cached_tokens=usage.cache_read_tokens,
                     output_tokens=usage.output_tokens,
@@ -127,11 +152,12 @@ async def run_case(
                     error=error,
                     finding=finding.model_dump() if finding else None,
                     transcript=transcript.getvalue(),
+                    fix=fix,
                 )
                 print(
                     f"  {case.name:<8} run {number}/{runs}  {label}: {why}  "
                     f"({run.steps} steps, {run.input_tokens:,} tokens in, "
-                    f"{run.cached_tokens:,} of them cached, {run.output_tokens:,} out, {_dollars(run.cost)})",
+                    f"{run.cached_tokens:,} of them cached, {run.output_tokens:,} out, {dollars(run.cost)})",
                     file=out,
                     flush=True,
                 )
@@ -141,7 +167,7 @@ async def run_case(
             await pool.close()
 
 
-def _dollars(cost: float | None) -> str:
+def dollars(cost: float | None) -> str:
     return "cost unknown" if cost is None else f"${cost:.2f}" if cost >= 0.1 else f"${cost:.4f}"
 
 
@@ -149,7 +175,7 @@ def summary(cases: Sequence[Case], results: Sequence[Run], runs: int) -> tuple[s
     """The table of cases, and the exit code. Runs that hit an outage aren't scored, and a case that was
     cut short passes or fails only if the runs it did get already settle it."""
     needed = math.ceil(PASS_SHARE * runs)
-    lines = [f"{'Case':<8}  {'Expected':<9}  Right  {'Result':<12}  Verdicts", "-" * 72]
+    lines = [f"{'Case':<8}  {'Expected':<12}  Right  {'Result':<12}  Steps  Cost     Verdicts", "-" * 84]
     outcomes = {}
     for case in cases:
         scored = [r for r in results if r.case == case.name and r.error is None]
@@ -163,7 +189,15 @@ def summary(cases: Sequence[Case], results: Sequence[Run], runs: int) -> tuple[s
         outcomes[case.name] = outcome
         share = f"{right}/{len(scored)}" if scored else "-"
         verdicts = ", ".join(f"{v} {n}" for v, n in _counts(r.verdict or "stopped" for r in scored).items())
-        lines.append(f"{case.name:<8}  {case.expected:<9}  {share:<5}  {outcome:<12}  {verdicts}".rstrip())
+        steps = f"{sum(r.steps for r in scored) / len(scored):.1f}" if scored else "-"
+        costs = [r.cost for r in scored if r.cost is not None]
+        cost = f"${sum(costs) / len(costs):.3f}" if costs else "-"
+        row = f"{case.name:<8}  {case.expected:<12}  {share:<5}  {outcome:<12}  {steps:<5}  {cost:<7}"
+        lines.append(f"{row}  {verdicts}".rstrip())
+    lines.append("\nSteps and cost are the average of a run.")
+    wrong = [f"  {r.case} run {r.run}: {r.why}" for r in results if not r.right]
+    if wrong:
+        lines += ["\nWhat went wrong:", *wrong]
     unfinished = [name for name, outcome in outcomes.items() if outcome.startswith("not ")]
     if "failed" in outcomes.values():
         lines.append(f"\nNot every case passed: each needs {needed} of {runs} runs right.")
@@ -202,10 +236,13 @@ async def evaluate(
     results_dir: Path,
     out: Any,
     max_cost: float | None = None,
+    repo: AppRepo | None = None,
 ) -> int:
+    if repo is not None:
+        await Sandbox.build(repo.tests, Path(repo.url))  # before paying for findings nothing could fix
     print(
         f"Running {len(cases)} case{'s' if len(cases) != 1 else ''}, "
-        f"{runs} run{'s' if runs != 1 else ''} each.",
+        f"{runs} run{'s' if runs != 1 else ''} each{', from signal to fix' if repo is not None else ''}.",
         file=out,
     )
     results: list[Run] = []
@@ -228,16 +265,16 @@ async def evaluate(
         partial.replace(saved)
         spent = sum(run.cost or 0 for run in results)
         if run.error is not None:
-            stopped = "the model's API or the database failed, so that run isn't scored."
+            stopped = "the model's API, the database or Docker failed, so that run isn't scored."
         elif max_cost is not None and run.cost is None:
             stopped = "that run's cost is unknown, so --max-cost can't work."
         elif max_cost is not None and spent >= max_cost:
-            stopped = f"{_dollars(spent)} spent, and --max-cost is ${max_cost:g}."
+            stopped = f"{dollars(spent)} spent, and --max-cost is ${max_cost:g}."
         return stopped is None
 
     for case in cases:
         try:
-            await run_case(case, runs=runs, model=model, admin_url=admin_url, done=done, out=out)
+            await run_case(case, runs=runs, model=model, admin_url=admin_url, done=done, out=out, repo=repo)
         except (DatabaseUnavailable, asyncpg.PostgresError, asyncpg.InterfaceError, ConnectionError) as error:
             # Postgres failed outside a run, while a case's database was being made or dropped.
             why = str(error) if isinstance(error, DatabaseUnavailable) else f"Postgres failed: {error}"
@@ -250,7 +287,7 @@ async def evaluate(
         print(f"\nStopped: {stopped}", file=out)
     text, code = summary(cases, results, runs)
     costs = [run.cost for run in results if run.cost is not None]
-    total = _dollars(sum(costs) if costs else None)
+    total = dollars(sum(costs) if costs else None)
     print(f"\n{text}\n\nTotal: {total}. Each run's finding and transcript: {saved}", file=out)
     return code
 
@@ -267,6 +304,12 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
     )
     parser.add_argument(
         "--max-cost", type=float, help="Start no more runs once this many US dollars are spent."
+    )
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="Go on to the fix: a right finding of a real problem goes to the coding agent, and the run is "
+        "right only if its fix passes the bug's hidden test. Needs Docker.",
     )
     args = parser.parse_args(argv)
     if args.runs < 1:
@@ -294,9 +337,10 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
             )
             return 2
     cases = [c for c in CASES if not args.case or c.name in args.case]
-    try:
-        return asyncio.run(
-            evaluate(
+
+    async def go() -> int:
+        with tempfile.TemporaryDirectory(prefix="portal-") as folder:
+            return await evaluate(
                 cases,
                 runs=args.runs,
                 model=model,
@@ -304,9 +348,12 @@ def main(argv: Sequence[str] | None = None, *, model: Model | None = None) -> in
                 results_dir=args.results,
                 out=sys.stdout,
                 max_cost=args.max_cost,
+                repo=await make_repo(Path(folder) / "portal") if args.fix else None,
             )
-        )
-    except DatabaseUnavailable as error:
+
+    try:
+        return asyncio.run(go())
+    except (DatabaseUnavailable, SandboxUnavailable, RepoUnusable) as error:
         print(error, file=sys.stderr)
         return 2
 
