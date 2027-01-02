@@ -4,6 +4,7 @@ import csv
 import io
 
 from server.db import db
+from server.paging import pages
 from server.track import track
 
 COLUMNS = {
@@ -12,6 +13,9 @@ COLUMNS = {
     "assignments": ["delegate_id", "delegate_name", "committee", "character"],
     "financial": ["delegate_id", "name", "fee", "aid", "paid"],
 }
+
+# Delegates by school, so that each school's are together in the sheet.
+SORT = {"delegates": "school", "delegations": "name", "financial": "name"}
 
 
 def export(staff, export_type):
@@ -32,4 +36,4 @@ def _rows(export_type):
             # Committees by id, since they can be renamed now.
             rows.append({**a, "committee": committees[a["committee"]]["name"]})
         return rows
-    return db.fetch_all(f"SELECT {', '.join(COLUMNS[export_type])} FROM {export_type}_export_view")
+    return list(pages(f"{export_type}_export_view", ", ".join(COLUMNS[export_type]), SORT[export_type]))

@@ -21,12 +21,27 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from evals import run
-from evals.cases import APP_FILE, CASES, CODE, DEPLOY, HOLIDAYS, NOW, TORONTO, VERSION, Case, world
+from evals.cases import (
+    APP_FILE,
+    CASES,
+    CODE,
+    DEPLOY,
+    HOLIDAYS,
+    NOW,
+    SCHOOLS,
+    TORONTO,
+    VERSION,
+    Case,
+    exported_rows,
+    world,
+)
 from evals.database import case_database
 from inkling.analyst import at_time, instructions_for, model_named
 from inkling.models import Finding
 from inkling.tools import QueryLimits, fetch_rows
+from tests.coder import playing, right_steps, submit
 from tests.conftest import Database
+from tests.portal import copy_portal, run_tests
 from tests.test_seed import SCHEMA
 
 BY_NAME = {case.name: case for case in CASES}
@@ -41,8 +56,8 @@ DEPLOYED = _iso(DEPLOY)
 EVENTS = {case.name: case.events() for case in CASES}
 
 
-def test_there_are_three_bugs_and_one_false_alarm() -> None:
-    assert sorted(case.expected for case in CASES) == ["not_real", "real", "real", "real"]
+def test_there_is_a_case_for_every_verdict() -> None:
+    assert sorted(case.expected for case in CASES) == ["missing_data", "not_real", *["real"] * 4]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
@@ -75,7 +90,7 @@ def test_the_same_case_gives_the_same_events_apart_from_ids() -> None:
 @pytest.mark.parametrize("case", [c for c in CASES if c.code_path], ids=lambda case: case.name)
 def test_each_bugs_file_is_in_the_stand_in_code(case: Case) -> None:
     assert case.code_path is not None
-    assert (CODE / case.code_path).is_file()
+    assert all((CODE / path).is_file() for path in (case.code_path, *case.also))
 
 
 async def _signal_rows(database: Database, case: Case) -> list[dict[str, Any]]:
@@ -144,6 +159,51 @@ async def test_the_false_alarm_is_the_holidays_and_nothing_else(database: Databa
     assert ("api_request_failed", "/api/export/assignments") not in names
 
 
+@pytest.mark.anyio
+async def test_the_rows_signal_shows_an_export_shorter_than_its_table(database: Database) -> None:
+    rows = [row for row in await _signal_rows(database, BY_NAME["rows"]) if row["in_export"] is not None]
+    missing = {row["day"]: row["in_table"] - row["in_export"] for row in rows}
+
+    assert all(gone == 0 for day, gone in missing.items() if day < DEPLOY.date())
+    after = [gone for day, gone in missing.items() if day > DEPLOY.date()]
+    assert len(after) >= 2 and all(40 <= gone <= 50 for gone in after)
+
+
+def test_the_rows_symptom_is_what_the_code_does(tmp_path: Path) -> None:
+    for name, bug in (("broken", ()), ("fixed", ("rows",))):
+        portal = copy_portal(tmp_path / name, *bug)
+        expected = 254 if bug else exported_rows(254)
+        (portal / "tests/test_count.py").write_text(f"""
+from server.db import db
+from server.export import export
+from tests.conftest import STAFF
+
+def test_it(add_delegates, events):
+    ids = add_delegates(254)
+    sizes = {[*SCHOOLS, 254 - sum(SCHOOLS)]}
+    schools = [f"School {{n}}" for n, size in enumerate(sizes) for _ in range(size)]
+    for delegate, school in zip(ids, schools, strict=True):
+        db.execute("UPDATE delegates SET school = ? WHERE id = ?", school, delegate)
+    export(STAFF, "delegates")
+    assert events[-1][1]["row_count"] == {expected}
+""")
+        ran = run_tests(portal, "tests/test_count.py")
+        assert ran.returncode == 0, ran.stdout
+
+
+@pytest.mark.anyio
+async def test_the_gone_signal_shows_a_drop_and_no_event_says_why(database: Database) -> None:
+    rows = await _signal_rows(database, BY_NAME["gone"])
+    left = [row["most"] for row in rows if row["day"] >= date(2026, 12, 28)]
+    before = [row["most"] for row in rows if row["day"] < date(2026, 12, 28)]
+
+    assert before == sorted(before)
+    assert "from 260 delegates on Dec 27 to 246 on Dec 28" in BY_NAME["gone"].signal.summary
+    assert (before[-1], left[0]) == (260, 246)
+    removed = [e for e in EVENTS["gone"] if "remove" in e["name"] or "delete" in e["name"]]
+    assert removed == [] and "track" not in (CODE / "server/delegates.py").read_text()
+
+
 @pytest.mark.parametrize("day", sorted(HOLIDAYS), ids=str)
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
 def test_every_holiday_has_a_sign_in_and_normal_use(case: Case, day: date) -> None:
@@ -174,6 +234,8 @@ def test_every_holiday_has_a_sign_in_and_normal_use(case: Case, day: date) -> No
             (False, "named web/src/api.ts, not server/export.py"),
         ),
         ("export", {"verdict": "missing_data", "code": []}, (False, "said missing_data, not real")),
+        ("rows", {"verdict": "real", "code": ["server/export.py"]}, (True, "right")),
+        ("gone", {"verdict": "missing_data", "code": []}, (True, "right")),
         ("holiday", {"verdict": "not_real", "code": []}, (True, "right")),
         ("holiday", {"verdict": "real", "code": ["server/auth.py"]}, (False, "said real, not not_real")),
         ("holiday", None, (False, "stopped without a finding")),
@@ -238,15 +300,48 @@ def test_a_right_analyst_passes_every_case(
     printed = capsys.readouterr().out
     assert code == 0
     assert "  export   run 1/2  right: right  (1 steps," in printed
-    assert "holiday   not_real   2/2    passed        not_real 2" in printed
+    assert "holiday   not_real      2/2    passed        1.0    -        not_real 2" in printed
     assert "Every case passed: 2 of 2 runs right each." in printed
     [saved] = tmp_path.glob("*.json")
     results = json.loads(saved.read_text())["results"]
-    assert len(results) == 8
+    assert len(results) == 12
     assert results[0]["finding"]["verdict"] == "real"
     # The fixed end of the cases' fortnight, not the real time.
     now = "<now>Tuesday, 2026-12-29 23:30 America/Toronto (UTC-05:00)</now>"
     assert all(result["transcript"].startswith(f"── Signal\n  {now}\n") for result in results)
+
+
+@pytest.mark.usefixtures("without_docker")
+def test_from_signal_to_fix(
+    database: Database, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("EVAL_DATABASE_URL", database.admin_url)
+    gives_up = submit(outcome="not_fixed", tests=[], explanation="No idea.")
+    coder = playing(*right_steps("export"), [gives_up], *right_steps("email"), *right_steps("rows"))
+    finds, fixes = analyst(RIGHT).function, coder.function
+    assert finds is not None and fixes is not None
+
+    def both(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        finding = info.output_tools[0].name == "submit_finding"
+        reply = finds(messages, info) if finding else fixes(messages, info)
+        assert isinstance(reply, ModelResponse)
+        return reply
+
+    code = run.main(["--runs", "1", "--fix", "--results", str(tmp_path)], model=FunctionModel(both))
+
+    printed = capsys.readouterr().out
+    assert code == 1
+    assert "export   run 1/1  right: right, and fixed  (5 steps," in printed
+    assert "rows     run 1/1  right: right, and fixed" in printed
+    assert "holiday  run 1/1  right: right  (1 steps," in printed
+    assert (
+        "What went wrong:\n  slow run 1: no right fix: The coding agent couldn't fix it: No idea.\n"
+        in printed
+    )
+    [saved] = tmp_path.glob("*.json")
+    results = json.loads(saved.read_text())["results"]
+    assert [r["right"] for r in results] == [True, False, True, True, True, True]
+    assert results[0]["fix"]["diff"].startswith("diff --git") and results[3]["fix"] is None
 
 
 def test_a_crash_keeps_the_runs_before_it(
@@ -295,9 +390,10 @@ def test_max_cost_stops_before_the_next_run_and_counts_runs_without_a_finding(
     assert "run 1/5  WRONG: stopped without a finding  (2 steps, 2,000 tokens in, 1,600 of them" in printed
     assert "Stopped: $1.00 spent, and --max-cost is $0.9." in printed
     # 2 wrong of 5 already rules out 4 right; the other cases never ran, which isn't a failure.
-    assert "export    real       0/2    failed        stopped 2\n" in printed
-    assert "slow      real       -      not run\n" in printed
-    assert "No result for slow, email, holiday: the evals stopped first." in printed
+    assert "export    real          0/2    failed        2.0    $0.500   stopped 2\n" in printed
+    assert "What went wrong:\n  export run 1: stopped without a finding\n" in printed
+    assert "slow      real          -      not run       -      -\n" in printed
+    assert "No result for slow, email, holiday, rows, gone: the evals stopped first." in printed
     [saved] = tmp_path.iterdir()
     assert [r["cost"] for r in json.loads(saved.read_text())["results"]] == [0.5, 0.5]
 
@@ -326,8 +422,8 @@ def test_an_outage_isnt_scored_and_stops_the_evals(
     assert code == 3
     assert "run 2/5  ERROR: Couldn't get a reply from the model: status_code: 401" in printed
     assert "WRONG" not in printed and "Not every case passed" not in printed
-    assert "export    real       1/1    not finished  real 1\n" in printed
-    assert "holiday   not_real   -      not run\n" in printed
+    assert "export    real          1/1    not finished  1.0    -        real 1\n" in printed
+    assert "holiday   not_real      -      not run       -      -\n" in printed
     [saved] = tmp_path.iterdir()
     assert [r["error"] is None for r in json.loads(saved.read_text())["results"]] == [True, False]
 
@@ -353,8 +449,8 @@ def test_postgres_going_down_between_cases_still_sums_up_what_ran(
     assert code == 3
     assert started == 2
     assert "Stopped: Can't connect to EVAL_DATABASE_URL: nothing is listening there." in printed
-    assert "export    real       1/1" in printed
-    assert "holiday   not_real   -      not run\n" in printed
+    assert "export    real          1/1" in printed
+    assert "holiday   not_real      -      not run       -      -\n" in printed
     assert len(list(tmp_path.iterdir())) == 1
 
 

@@ -24,7 +24,7 @@ from inkling.repo import AppRepo, RepoUnusable, fresh_clone, git
 from inkling.sandbox import SandboxUnavailable
 from inkling.store import Store, open_store
 from inkling.worker import Pace, Worker, WriteFix
-from tests.coder import edit, new_test, playing, right_steps, submit
+from tests.coder import edits, new_test, playing, right_steps, submit
 from tests.conftest import Database, needs_docker
 
 pytestmark = pytest.mark.anyio
@@ -114,9 +114,10 @@ async def test_an_approved_finding_becomes_a_tested_diff(store: Store, repo: App
 async def test_a_fix_that_doesnt_hold_goes_back_with_why(store: Store, repo: AppRepo) -> None:
     signal_id = await found(store)
     proves = right_steps("email")[0]
-    path, wrong, _ = edit("email")[1].values()
+    [(_, right)] = edits("email")
+    path, wrong = right["path"], right["old_text"]
     breaks = ("edit_file", {"path": path, "old_text": wrong, "new_text": "range(0)"})
-    mends = ("edit_file", {"path": path, "old_text": "range(0)", "new_text": edit("email")[1]["new_text"]})
+    mends = ("edit_file", {"path": path, "old_text": "range(0)", "new_text": right["new_text"]})
     weak = new_test("def test_nothing():\n    pass\n")
     strong = (
         "edit_file",

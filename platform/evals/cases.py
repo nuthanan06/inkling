@@ -1,10 +1,11 @@
-"""The eval cases: three real problems and one false alarm, in one fixed fortnight of portal use.
+"""The eval cases: four real problems, one false alarm and one that the events can't settle, in one fixed
+fortnight of portal use.
 
 The world is the same for every case. It's two weeks of normal use ending Dec 29, 2026 at 11:30 pm Toronto
 time, quieter over Christmas (Dec 24 to 27), and version 2.4.0 shipped on Dec 26 at 2 pm. Each bug
 case then adds its bug's symptoms to the events after the deploy; the stand-in code in portal/ has
-all three bugs. The false alarm adds nothing: its signal is the holiday dip, and the deploy in the
-middle of it is a red herring.
+all four bugs. The false alarm adds nothing: its signal is the holiday dip, and the deploy in the
+middle of it is a red herring. In the last, 12 delegates are gone one morning, and nothing says why.
 """
 
 from __future__ import annotations
@@ -173,6 +174,66 @@ def emails_drop_the_last_batch(events: list[Event], rng: random.Random) -> list[
     return changed
 
 
+SCHOOLS = (38, 35, 44, 29, 33, 31, 36)
+"""Delegates at each school, in the order of the export. The rest are at one more."""
+
+
+def exported_rows(delegates: int) -> int:
+    """How many of them the delegates export has since 2.4.0. It reads 100 at a time, each page from the
+    school after the last one on the page before, so the rest of that school is left out."""
+    sizes = (*SCHOOLS, delegates - sum(SCHOOLS))
+    schools = [number for number, size in enumerate(sizes) for _ in range(size)]
+    exported, start = 0, 0
+    while start < delegates:
+        page = schools[start : start + 100]
+        exported += len(page)
+        start = next((n for n, school in enumerate(schools) if school > page[-1]), delegates)
+    return exported
+
+
+def export_leaves_delegates_out(events: list[Event], rng: random.Random) -> list[Event]:
+    """Since 2.4.0, the delegates export has about 46 fewer rows than the table it's an export of."""
+    changed = list(events)
+    for user, at in (("sec_04", _when(28, 20, 50)), ("sec_02", _when(29, 20, 5))):
+        s = _session(rng, user, at)
+        s.browser("page_viewed", "/delegates")
+        s.query("/delegates", "delegates", s.delegates, typical_ms=500)
+        s.wait(10, 40)
+        s.browser("csv_export_clicked", "/delegates", export_type="delegates")
+        s.wait(1, 4)
+        s.server("csv_exported", export_type="delegates", row_count=s.delegates)
+        changed += s.events
+    for event in changed:
+        if (
+            _after_deploy(event)
+            and event["name"] == "csv_exported"
+            and event["properties"]["export_type"] == "delegates"
+        ):
+            event["properties"]["row_count"] = exported_rows(event["properties"]["row_count"])
+    return changed
+
+
+GONE = 12
+
+
+def delegates_disappear(events: list[Event], rng: random.Random) -> list[Event]:
+    """From the morning of Dec 28 there are 12 fewer delegates, everywhere they're counted. Nobody is seen
+    removing them: the portal sends no event for that."""
+    for event in events:
+        properties = event["properties"]
+        if event["timestamp"] < _iso(_when(28, 0, 0)):
+            continue
+        counted = (properties.get("query"), properties.get("export_type"))
+        if any(name in ("delegates", "assignments", "financial") for name in counted) and (
+            "row_count" in properties
+        ):
+            properties["row_count"] -= GONE
+        for name in ("result_count", "recipient_count"):
+            if name in properties:
+                properties[name] = min(properties[name], 260 - GONE)
+    return events
+
+
 def _parse(timestamp: str) -> datetime:
     return datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(UTC)
 
@@ -186,6 +247,8 @@ class Case:
     """For a real bug, the file a right finding names. The analyst may name others too."""
     symptoms: Callable[[list[Event], random.Random], list[Event]] | None
     about: str
+    also: tuple[str, ...] = ()
+    """Other files that are as right as `code_path`, for a bug that's in more than one."""
 
     def events(self) -> list[Event]:
         return world(self.symptoms)
@@ -257,5 +320,47 @@ CASES = (
         code_path=None,
         symptoms=None,
         about="Christmas: fewer people signed in, and those who did used the portal as usual.",
+    ),
+    Case(
+        name="rows",
+        signal=Signal(
+            summary="Since Dec 26, the delegates export has fewer rows than the delegates table.",
+            sql=(
+                f"SELECT {_DAY}, max((properties->>'row_count')::int) FILTER "
+                "(WHERE name = 'query_completed' AND properties->>'query' = 'delegates') AS in_table, "
+                "max((properties->>'row_count')::int) FILTER "
+                "(WHERE name = 'csv_exported' AND properties->>'export_type' = 'delegates') AS in_export "
+                "FROM analyst_events WHERE name IN ('query_completed', 'csv_exported') GROUP BY 1 ORDER BY 1"
+            ),
+        ),
+        expected="real",
+        code_path="server/paging.py",
+        also=("server/export.py",),
+        symptoms=export_leaves_delegates_out,
+        about=(
+            "Exports are read in pages by their sort column since 2.4.0, and the delegates export is sorted "
+            "by school, which many share: the rest of a school is skipped when a page ends in the middle."
+        ),
+    ),
+    Case(
+        name="gone",
+        signal=Signal(
+            summary=(
+                "The delegates table fell from 260 delegates on Dec 27 to 246 on Dec 28. "
+                "Until then it only grew."
+            ),
+            sql=(
+                f"SELECT {_DAY}, min((properties->>'row_count')::int) AS fewest, "
+                "max((properties->>'row_count')::int) AS most FROM analyst_events "
+                "WHERE name = 'query_completed' AND properties->>'query' = 'delegates' GROUP BY 1 ORDER BY 1"
+            ),
+        ),
+        expected="missing_data",
+        code_path=None,
+        symptoms=delegates_disappear,
+        about=(
+            "Delegates were removed, and the portal tracks nothing when that happens: it could be a cleanup "
+            "or a loss. An event for a removed delegate would settle it."
+        ),
     ),
 )

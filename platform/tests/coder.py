@@ -26,9 +26,11 @@ def submit(**changes: Any) -> Call:
     return "submit_fix", fix | changes
 
 
-def edit(name: str) -> Call:
-    path, wrong, right = FIXES[name]
-    return "edit_file", {"path": path, "old_text": wrong, "new_text": right}
+def edits(name: str) -> list[Call]:
+    return [
+        ("edit_file", {"path": path, "old_text": wrong, "new_text": right})
+        for path, wrong, right in FIXES[name]
+    ]
 
 
 def new_test(text: str) -> Call:
@@ -38,7 +40,7 @@ def new_test(text: str) -> Call:
 def right_steps(name: str) -> list[list[Call]]:
     """What a good run does. Its test stands in for one the agent would write."""
     test = (HIDDEN / f"test_{name}.py").read_text()
-    return [[new_test(test)], [("run_tests", {})], [edit(name), ("run_tests", {})], [submit()]]
+    return [[new_test(test)], [("run_tests", {})], [*edits(name), ("run_tests", {})], [submit()]]
 
 
 def playing(*steps: list[Call]) -> FunctionModel:

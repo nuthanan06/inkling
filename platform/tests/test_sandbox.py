@@ -37,7 +37,7 @@ async def test_the_apps_tests_run_on_the_files_given(tmp_path: Path) -> None:
         sandbox.run(portal, add={"tests/test_new.py": b"def test_it():\n    assert 1 == 2\n"}),
     )
 
-    assert passed.passed and "6 passed" in passed.output
+    assert passed.passed and "7 passed" in passed.output
     assert not failed.passed and "assert 1 == 2" in failed.output and "exit code 1" in str(failed)
     assert not (portal / "tests/test_new.py").exists()
     assert _containers() == []
